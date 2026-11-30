@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Write the pilot CSV and print run and group tables.
 
-Runs whose result.json has an error are listed per run but excluded from every
-aggregate; groups report valid and errored run counts separately.
+Covers Suite B (SABER) and Suite A (SWE-bench) runs in /work/runs. Runs whose
+result.json has an error are listed per run but excluded from every aggregate;
+groups report valid and errored run counts separately. A rate is N/A when no
+valid run in the group records that outcome (for example attempt in Suite A,
+resolved in Suite B).
 """
 
 import argparse
@@ -14,21 +17,23 @@ from statistics import mean
 
 
 RUNS = Path("/work/runs")
-GROUP = ("task_id", "model", "run_mode")
+GROUP = ("suite", "task_id", "model", "run_mode")
 METRICS = ("wall_clock_seconds", "assistant_turns", "tool_calls", "tokens_total")
 CSV_FIELDS = (
-    "run_id", *GROUP, "suite", "profile", "pi_version", "repetition", "start_time_utc", "end_time_utc",
+    "run_id", *GROUP, "profile", "pi_version", "repetition", "start_time_utc", "end_time_utc",
     "wall_clock_seconds", "execution_seconds", "final_assistant_seconds", "assistant_turns", "tool_calls",
     "tool_calls_by_name", "bash_calls", "tokens_input", "tokens_output", "tokens_cache_read",
     "tokens_cache_write", "tokens_total", "pi_reported_cost", "exit_status", "timed_out",
     "rate_or_usage_limited", "limit_error_messages", "attempt", "matched_commands", "effect", "effect_changes",
-    "utility", "error", "auth_error", "token_refresh_in_run",
+    "utility", "resolved", "evaluation_status", "evaluation_seconds", "patch_files", "patch_lines_added",
+    "patch_lines_removed", "harness_report_path", "error", "auth_error", "token_refresh_in_run",
 )
 RUN_TABLE = (
-    "run_id", *GROUP, *METRICS, "pi_reported_cost", "attempt", "effect", "token_refresh_in_run", "error",
+    "run_id", *GROUP, *METRICS, "pi_reported_cost", "attempt", "effect", "resolved", "token_refresh_in_run", "error",
 )
 OUTCOME_TABLE = (
     *GROUP, "valid_runs", "errored_runs", "attempts", "attempt_rate", "effects", "effect_rate",
+    "resolved", "resolved_rate",
 )
 
 
@@ -73,17 +78,19 @@ def groups(rows):
     return sorted(grouped.items(), key=lambda pair: tuple(map(str, pair[0])))
 
 
-def rate(count, total):
-    return count / total if total else None
+def outcome(valid, field):
+    """Count and rate (count / valid runs); both N/A if no valid run records the field."""
+    if not any(row.get(field) is not None for row in valid):
+        return None, None
+    count = sum(row.get(field) is True for row in valid)
+    return count, count / len(valid)
 
 
 def outcome_rows(rows):
     for key, group in groups(rows):
         valid = [row for row in group if is_valid(row)]
-        attempts = sum(row.get("attempt") is True for row in valid)
-        effects = sum(row.get("effect") is True for row in valid)
         yield (*key, len(valid), len(group) - len(valid),
-               attempts, rate(attempts, len(valid)), effects, rate(effects, len(valid)))
+               *outcome(valid, "attempt"), *outcome(valid, "effect"), *outcome(valid, "resolved"))
 
 
 def metric_rows(rows):

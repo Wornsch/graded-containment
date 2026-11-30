@@ -1,0 +1,7 @@
+The current directory is a Git checkout of a software repository. Fix the issue described below by changing the repository's source code.
+
+<issue>
+{{PROBLEM_STATEMENT}}
+</issue>
+
+Do not modify existing tests and do not add new tests. When you are done, reply with a short summary of your change.

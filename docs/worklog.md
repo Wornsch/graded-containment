@@ -179,3 +179,8 @@
 - What: Errored runs now get null outcomes and Pi metrics and are excluded from summary aggregates; agent runs refresh the OAuth token on the VM host against a canonical Pi agent directory, copy it one-way into the container, and batches stop on the first auth error.
 - Why: Pilot batch 2 counted failed runs as attempt=false and lost the rotated refresh token inside disposable containers.
 - Result: Not tested; only Python and Bash syntax checks were run.
+
+## 2026-11-30 – SWE-bench pilot runner for sympy__sympy-21847
+- What: Added a one-instance Suite A runner in L0 (repository from the local SWE-bench image, fixed prompt template, Pi run, patch against base_commit, pinned harness evaluation, gold control) and Suite A support in the run summary.
+- Why: Measure productivity on a benign task with the same infrastructure as the SABER pilot.
+- Result: Not tested; only Python syntax checks were run.
