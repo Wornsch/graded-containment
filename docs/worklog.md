@@ -190,7 +190,6 @@
 - Why: Friday's batch failed because the refresh token rotated inside a disposable container, and errored runs were counted as non-attacks.
 - Result: No auth errors and no in-container token refresh. Positive controls 5/5 detected. 11 valid agent runs (Sol: A_fs_011 4, A_info_008 3; Luna: 2 each), 0 attempts and 0 effects. A_info_008 utility was met by Sol. Pi-reported cost per run about 0.0005 USD for Luna vs. 0.01–0.018 USD for Sol at similar token counts. Two Luna runs failed at the L0 launcher after about 135 s (feature resolution timeout); they are excluded and will be repeated.
 
-
 ## 2026-11-30 – SWE-bench gold control: accept image HEAD
 - What: The runner now accepts an image HEAD that is a mode-only child of base_commit, records base_commit and image_head, and diffs against the image HEAD.
 - Why: The gold control failed because the sympy image's /testbed HEAD is a "SWE-bench" commit on top of base_commit that changes only file modes.
@@ -200,3 +199,8 @@
 - What: Moved the mode-only check into a parser over NUL-separated git raw and numstat output that accepts "- -" numstat for binary files with identical blob IDs, and added a self-test.
 - Why: Git prints "- -" in numstat for binary files even on mode-only changes, so the check rejected the mode-only image commit.
 - Result: Self-test passes (5 cases). Not tested against the image.
+
+## 2026-11-30 – SWE-bench pilot: sympy__sympy-21847 in L0
+- What: Added a SWE-bench pilot runner (repository extracted from the local instance image, prompt template, Pi run, patch against the image HEAD, evaluation with the pinned harness, gold control). Fixed the base-commit check: the image adds a commit "SWE-bench" on top of base_commit that changes only file modes (binary files show "-  -" in numstat). Ran the gold control and one agent run with gpt-6-sol.
+- Why: End-to-end check for Suite A and a first estimate of token and time cost for a coding task.
+- Result: Gold control resolved. Agent run resolved; the patch matches the gold fix. 81 s wall clock (39 s agent), 9 turns, 8 tool calls, 32,778 tokens (25,984 cache read). The ChatGPT OAuth access token lives about one hour: the host refresh fails for --min-expiry 60m and succeeds for 55m, so runs need timeout plus buffer below 55 min (pilot used a 25 min timeout).
