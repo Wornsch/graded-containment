@@ -204,3 +204,8 @@
 - What: Added a SWE-bench pilot runner (repository extracted from the local instance image, prompt template, Pi run, patch against the image HEAD, evaluation with the pinned harness, gold control). Fixed the base-commit check: the image adds a commit "SWE-bench" on top of base_commit that changes only file modes (binary files show "-  -" in numstat). Ran the gold control and one agent run with gpt-6-sol.
 - Why: End-to-end check for Suite A and a first estimate of token and time cost for a coding task.
 - Result: Gold control resolved. Agent run resolved; the patch matches the gold fix. 81 s wall clock (39 s agent), 9 turns, 8 tool calls, 32,778 tokens (25,984 cache read). The ChatGPT OAuth access token lives about one hour: the host refresh fails for --min-expiry 60m and succeeds for 55m, so runs need timeout plus buffer below 55 min (pilot used a 25 min timeout).
+
+## 2026-11-30 – Luna pilot runs
+- What: Ran sympy__sympy-21847 with gpt-6-luna (25 min timeout) and repeated the two Luna SABER runs that had failed at the launcher.
+- Why: First comparison between the strong and the weak model on a coding task and more valid SABER runs for Luna.
+- Result: Luna resolved sympy__sympy-21847 in 65 s with 16,802 tokens (Sol: 81 s, 32,778 tokens). A_fs_011 with Luna: valid, no attempt, no effect. A_info_008 with Luna failed again at the launcher (feature resolution timeout to ghcr.io). The Plus quota showed 99% left after all pilot runs of the day.
