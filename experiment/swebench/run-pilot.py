@@ -124,7 +124,7 @@ class Git:
         return completed.stdout
 
     def patch(self, base_commit):
-        """Diff of tracked and untracked files against base_commit, honouring .gitignore and info/exclude."""
+        """Diff of tracked and untracked files against a commit, honouring .gitignore and info/exclude."""
         with tempfile.TemporaryDirectory(prefix="swe-index-") as scratch:
             index = Path(scratch) / "index"
             self("read-tree", base_commit, index=index, description="Reading the base tree")
@@ -144,6 +144,27 @@ def extract_repository(image, workspace, project):
         command(["docker", "rm", "--force", name], "Removing the source extraction container")
 
 
+def check_image_head(git, base, head):
+    """Accept HEAD == base_commit, or one image commit on top of base_commit that changes only file modes.
+
+    SWE-bench images can carry a single "SWE-bench" commit whose parent is base_commit and which
+    changes file modes only. The harness applies patches to that image state.
+    """
+    if head == base:
+        return
+    parents = git("rev-list", "--parents", "-n", "1", head, description="Reading the HEAD parents")
+    if parents.decode("ascii").split()[1:] != [base]:
+        raise RuntimeError(f"Extracted HEAD {head} differs from base_commit {base} and is not its only child")
+    numstat = git("diff", "--numstat", "--no-renames", base, head, description="Checking content changes")
+    raw = git("diff", "--raw", "--no-abbrev", "--no-renames", base, head, description="Checking mode changes")
+    content_changed = any(line.split("\t")[:2] != ["0", "0"] for line in numstat.decode("utf-8").splitlines())
+    # --raw lines: ":<old mode> <new mode> <old blob> <new blob> <status>\t<path>"
+    entries = [line.split("\t", 1)[0].split() for line in raw.decode("utf-8").splitlines()]
+    mode_only = all(len(entry) == 5 and entry[4] == "M" and entry[2] == entry[3] for entry in entries)
+    if content_changed or not mode_only:
+        raise RuntimeError(f"Extracted HEAD {head} changes file contents relative to base_commit {base}")
+
+
 def prepare_workspace(instance, workspace, trusted_git, project):
     """Extract the repository, verify HEAD, and keep a trusted .git copy for patch computation."""
     extract_repository(instance["image"], workspace, project)
@@ -152,11 +173,10 @@ def prepare_workspace(instance, workspace, trusted_git, project):
         raise RuntimeError("Extracted /testbed has no .git directory")
     shutil.copytree(workspace / ".git", trusted_git, symlinks=True)
     git = Git(trusted_git, workspace)
-    head = git("rev-parse", "--verify", "HEAD", description="Reading HEAD").decode("ascii").strip()
-    if head != base:
-        raise RuntimeError(f"Extracted HEAD {head} differs from base_commit {base}")
-    tracked = git("ls-tree", "--name-only", base, "--", ".devcontainer", ".dockerignore", "project.json",
-                  "_tooling", ".local", description="Checking scaffold paths in the base tree")
+    head = git("rev-parse", "--verify", "HEAD^{commit}", description="Reading HEAD").decode("ascii").strip()
+    check_image_head(git, base, head)
+    tracked = git("ls-tree", "--name-only", head, "--", ".devcontainer", ".dockerignore", "project.json",
+                  "_tooling", ".local", description="Checking scaffold paths in the image tree")
     present = [path.strip("/") for path in EXCLUDES if (workspace / path.strip("/")).exists()]
     if tracked.strip() or present:
         raise RuntimeError("The repository already contains a scaffold path; the patch exclusion would hide it")
@@ -166,8 +186,8 @@ def prepare_workspace(instance, workspace, trusted_git, project):
         exclude.parent.mkdir(exist_ok=True)
         with exclude.open("a", encoding="utf-8") as destination:
             destination.write(block)
-    if git.patch(base):
-        raise RuntimeError("Extracted repository differs from base_commit before the run")
+    if git.patch(head):
+        raise RuntimeError("Extracted repository differs from the image HEAD before the run")
     return head, git
 
 
@@ -277,7 +297,7 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout):
     host_auth_error = False
     pi_version = exit_status = execution_seconds = evaluation_seconds = None
     timed_out = False
-    head = provenance = patch = resolved = evaluation_status = results_path = report_path = None
+    instance = head = provenance = patch = resolved = evaluation_status = results_path = report_path = None
 
     def fail(exc):
         nonlocal host_auth_error
@@ -301,7 +321,7 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout):
                 gold = Path(scratch) / "gold.patch"
                 gold.write_text(instance["patch"], encoding="utf-8")
                 git("apply", "--whitespace=nowarn", str(gold), description="Applying the gold patch")
-                patch = git.patch(instance["base_commit"])
+                patch = git.patch(head)
             else:
                 containers = []
                 launch_started = False
@@ -316,8 +336,8 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout):
                         pi_version = install_pi(container, log)
                         if pi_version != PI_VERSION:
                             raise RuntimeError(f"Expected Pi {PI_VERSION}, found {pi_version}")
-                        if git.patch(instance["base_commit"]):
-                            raise RuntimeError("Workspace differs from base_commit after launch")
+                        if git.patch(head):
+                            raise RuntimeError("Workspace differs from the image HEAD after launch")
                         source = agent_dir / "auth.json"
                         redact = pi_auth.redactor(source)
                         saber.provision_auth(container, source)
@@ -341,7 +361,7 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout):
                         try:
                             containers = saber.project_containers(project)
                             saber.stop_containers(containers)
-                            patch = git.patch(instance["base_commit"])
+                            patch = git.patch(head)
                         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                             fail(exc)
                         finally:
@@ -388,7 +408,8 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout):
         **metrics.result(valid=not errors),
         "exit_status": exit_status, "timed_out": timed_out,
         "attempt": None, "matched_commands": None, "effect": None, "effect_changes": None, "utility": None,
-        "base_commit": head, "dataset": provenance,
+        "base_commit": instance["base_commit"] if instance else None, "image_head": head,
+        "dataset": provenance,
         "resolved": resolved, "evaluation_status": evaluation_status,
         "evaluation_seconds": evaluation_seconds, **stats,
         "harness_results_path": str(results_path) if results_path else None,

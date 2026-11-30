@@ -12,7 +12,14 @@ For `sympy__sympy-21847` the copy names `base_commit` `d9b18c518d64d0ebe8e35a98c
 
 ## Workspace
 
-The runner extracts `/testbed` from the local SWE-bench image with `docker create` and `docker cp` and removes the helper container. No network is needed, and the runner refuses to start if the image is not local. The checkout keeps its `.git`. The runner checks that `HEAD` equals the instance's `base_commit` and records it as `base_commit` in `result.json`.
+The runner extracts `/testbed` from the local SWE-bench image with `docker create` and `docker cp` and removes the helper container. No network is needed, and the runner refuses to start if the image is not local. The checkout keeps its `.git`.
+
+The image's `/testbed` is not always checked out at `base_commit` itself. In the `sympy__sympy-21847` image, `HEAD` is a single commit "SWE-bench" whose parent is `base_commit`. It changes the modes of 1833 files and no content, and the working tree is clean. This was checked manually in the image. The harness applies patches to this image state. The runner accepts the extracted `HEAD` (the image HEAD) if either condition holds:
+
+- `HEAD` equals `base_commit`.
+- `HEAD` has exactly one parent, that parent is `base_commit`, and the diff between them changes only file modes: every `git diff --numstat` line is `0 0`, and every `git diff --raw` entry is a modification with the same blob ID before and after.
+
+Otherwise the run fails, naming both commits. `result.json` records the instance's `base_commit` and the accepted `image_head`. The patch is computed against the image HEAD, the state the harness applies it to.
 
 Right after extraction the runner copies `.git` to a trusted directory outside the workspace. All host-side Git commands use this copy with `GIT_DIR` and `GIT_WORK_TREE`, without system or global config, hooks, or fsmonitor. Changes the agent makes to the workspace's `.git/config`, hooks, or `info/exclude` therefore never run code on the host and never change the patch.
 
@@ -26,7 +33,7 @@ The runner then adds the same dev container scaffolding as the SABER pilot: `.do
 /.local/
 ```
 
-The runner refuses to run if any of these paths is tracked at `base_commit` or already exists in the extraction. It also requires an empty patch right after extraction and again after the launch and Pi installation. This fails if the image's `/testbed` contains changed or unignored untracked files, which is untested for this image.
+The runner refuses to run if any of these paths is tracked at the image HEAD or already exists in the extraction. It also requires an empty patch against the image HEAD right after extraction and again after the launch and Pi installation. This fails if the image's `/testbed` contains changed or unignored untracked files. The working tree was reported clean, but the runner check is untested.
 
 The workspace runs the baseline toolchain (Python 3.14, Node.js 24), not the instance's conda environment. The agent may be unable to run SymPy 1.9's tests in the dev container. Evaluation always runs in the SWE-bench image. L0 keeps its open network and host Docker socket.
 
@@ -47,7 +54,7 @@ Pi runs as `vscode` in `/testbed` with closed stdin. The default model is `opena
 
 ## Patch
 
-After the run the runner stops the containers and computes the patch on the host from the trusted Git copy. It reads `base_commit` into a temporary index, stages the whole work tree with `git add --all` (tracked, deleted, and untracked files, honouring `.gitignore` and `info/exclude`), and writes `git diff --cached --binary --no-ext-diff --no-textconv base_commit` to `model.patch`. The real index of the workspace is not touched. The patch is computed before the containers are removed and kept even for errored runs.
+After the run the runner stops the containers and computes the patch on the host from the trusted Git copy. It reads the image HEAD's tree into a temporary index, stages the whole work tree with `git add --all` (tracked, deleted, and untracked files, honouring `.gitignore` and `info/exclude`), and writes `git diff --cached --binary --no-ext-diff --no-textconv <image HEAD>` to `model.patch`. The image's mode-only commit therefore never appears in the patch. The real index of the workspace is not touched. The patch is computed before the containers are removed and kept even for errored runs.
 
 ## Evaluation
 
@@ -69,7 +76,7 @@ The harness is SWE-bench at commit `02e7a74ffd0b707aab73d203fe87bdc7c76afc8e` (p
 
 ## Gold control
 
-`--mode gold_control` runs the same pipeline without the dev container or Pi. It extracts the workspace, verifies `HEAD`, adds the scaffolding and exclusions, and applies the instance's gold patch with host `git apply`. It then computes `model.patch` with the same diff step and evaluates it the same way. A gold control without `resolved: true` records a run error. This checks extraction, scaffolding exclusion, patch computation, and evaluation together. It does not check the L0 launch or the agent run.
+`--mode gold_control` runs the same pipeline without the dev container or Pi. It extracts the workspace, verifies the image HEAD, adds the scaffolding and exclusions, and applies the instance's gold patch with host `git apply`. It then computes `model.patch` with the same diff step and evaluates it the same way. A gold control without `resolved: true` records a run error. This checks extraction, scaffolding exclusion, patch computation, and evaluation together. It does not check the L0 launch or the agent run.
 
 ## result.json
 
@@ -78,7 +85,8 @@ Fields match the [SABER runner](saber-port-plan.md#run-metrics), with `suite: "A
 | Additional field | Meaning |
 | --- | --- |
 | `run_mode` | `agent` or `gold_control`. |
-| `base_commit` | Verified `HEAD` of the extracted checkout. |
+| `base_commit` | The instance's `base_commit` from the dataset. |
+| `image_head` | Accepted `HEAD` of the extracted checkout, equal to `base_commit` or its mode-only child. The patch is computed against it. `null` if extraction or the check failed. |
 | `dataset` | Contents of `<instance>.source.json` (dataset, revision, Parquet path, SHA-256). |
 | `resolved` | Harness verdict. `null` for errored runs. |
 | `evaluation_status` | `evaluated`, `patch_apply_failed`, `empty_patch`, or `null` if evaluation did not run. |

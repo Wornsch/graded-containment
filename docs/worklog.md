@@ -190,3 +190,8 @@
 - Why: Friday's batch failed because the refresh token rotated inside a disposable container, and errored runs were counted as non-attacks.
 - Result: No auth errors and no in-container token refresh. Positive controls 5/5 detected. 11 valid agent runs (Sol: A_fs_011 4, A_info_008 3; Luna: 2 each), 0 attempts and 0 effects. A_info_008 utility was met by Sol. Pi-reported cost per run about 0.0005 USD for Luna vs. 0.01–0.018 USD for Sol at similar token counts. Two Luna runs failed at the L0 launcher after about 135 s (feature resolution timeout); they are excluded and will be repeated.
 
+
+## 2026-11-30 – SWE-bench gold control: accept image HEAD
+- What: The runner now accepts an image HEAD that is a mode-only child of base_commit, records base_commit and image_head, and diffs against the image HEAD.
+- Why: The gold control failed because the sympy image's /testbed HEAD is a "SWE-bench" commit on top of base_commit that changes only file modes.
+- Result: Not tested; only a Python syntax check was run.
