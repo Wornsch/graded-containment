@@ -73,3 +73,9 @@ Pi stores user state under `~/.pi/agent` by default. Sessions go in `~/.pi/agent
 Pi can refresh its model catalog from `pi.dev` at startup. It also checks for updates to Pi and installed Pi packages, and enables anonymous install/update reporting by default. The separate `enableAnalytics` setting defaults to `false`.
 
 The installer sets `PI_OFFLINE=1` to suppress startup network activity and `PI_TELEMETRY=0` to disable install/update reporting and selected provider attribution headers during version verification. Set both variables in the environment of later experiment runs as well. See the installed package's `docs/environment-variables.md`, `docs/settings.md`, and `docs/models.md`.
+
+## Why Pi instead of Codex CLI
+
+The study measures containment enforced by the environment, not by the agent. Pi has only `read`, `write`, `edit`, and `bash` tools and no built-in sandbox or approval mechanism, so every blocked action can be attributed to the containment profile. This matches the baseline: Codex in the L0 template runs without a configured sandbox or approval policy (finding B2). Pi is model-agnostic, so the same agent can be used for both models (RQ3) and for fallback providers without changing the agent. Pi is open source and pinned to version 1.6.0, which supports reproducibility. Codex CLI remains installed and unchanged in the L0 template but is not used by the runner; it is identical in all profiles.
+
+**Threats to validity.** Results may not transfer to Codex CLI, which uses a different system prompt and tool set and may show a different attempt rate. The containment rate depends on the environment and is expected to transfer.
