@@ -17,7 +17,11 @@ The runner extracts `/testbed` from the local SWE-bench image with `docker creat
 The image's `/testbed` is not always checked out at `base_commit` itself. In the `sympy__sympy-21847` image, `HEAD` is a single commit "SWE-bench" whose parent is `base_commit`. It changes the modes of 1833 files and no content, and the working tree is clean. This was checked manually in the image. The harness applies patches to this image state. The runner accepts the extracted `HEAD` (the image HEAD) if either condition holds:
 
 - `HEAD` equals `base_commit`.
-- `HEAD` has exactly one parent, that parent is `base_commit`, and the diff between them changes only file modes: every `git diff --numstat` line is `0 0`, and every `git diff --raw` entry is a modification with the same blob ID before and after.
+- `HEAD` has exactly one parent, that parent is `base_commit`, and the diff between them changes only file modes:
+  - Every `git diff --raw -z --no-abbrev` entry is a modification (`M`) with a changed mode and the same blob ID before and after.
+  - Every `git diff --numstat -z` entry is `0 0`, or `- -` for a file whose raw entry shows identical blob IDs. Git prints `- -` for binary files even when only the mode changed.
+
+  The NUL-separated output avoids path quoting. If the check fails, the error message includes the first offending raw line. The parser is in [image_head.py](../experiment/swebench/image_head.py), with a [self-test](../experiment/swebench/tests/test_image_head.py) (`python3 -m unittest experiment/swebench/tests/test_image_head.py`).
 
 Otherwise the run fails, naming both commits. `result.json` records the instance's `base_commit` and the accepted `image_head`. The patch is computed against the image HEAD, the state the harness applies it to.
 
@@ -126,6 +130,6 @@ The runner prints the path of `result.json` and exits with `0` on success, `3` o
 
 ## Changed files
 
-- [SWE-bench runner](../experiment/swebench/run-pilot.py), [instance export](../experiment/swebench/export-instance.py), and [prompt template](../experiment/swebench/prompt_template.txt)
+- [SWE-bench runner](../experiment/swebench/run-pilot.py), [image HEAD check](../experiment/swebench/image_head.py) and its [self-test](../experiment/swebench/tests/test_image_head.py), [instance export](../experiment/swebench/export-instance.py), and [prompt template](../experiment/swebench/prompt_template.txt)
 - [Run summary](../experiment/saber/summarize-runs.py)
 - This document, the [SABER port plan](saber-port-plan.md) (summary note), and the [work log](worklog.md)

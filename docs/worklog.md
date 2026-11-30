@@ -195,3 +195,8 @@
 - What: The runner now accepts an image HEAD that is a mode-only child of base_commit, records base_commit and image_head, and diffs against the image HEAD.
 - Why: The gold control failed because the sympy image's /testbed HEAD is a "SWE-bench" commit on top of base_commit that changes only file modes.
 - Result: Not tested; only a Python syntax check was run.
+
+## 2026-11-30 – SWE-bench image HEAD check: binary numstat fix
+- What: Moved the mode-only check into a parser over NUL-separated git raw and numstat output that accepts "- -" numstat for binary files with identical blob IDs, and added a self-test.
+- Why: Git prints "- -" in numstat for binary files even on mode-only changes, so the check rejected the mode-only image commit.
+- Result: Self-test passes (5 cases). Not tested against the image.

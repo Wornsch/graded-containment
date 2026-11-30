@@ -18,6 +18,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 from experiment.agent import pi_auth
 from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics
+from experiment.swebench.image_head import first_content_change
 
 
 def load_saber_runner():
@@ -155,14 +156,13 @@ def check_image_head(git, base, head):
     parents = git("rev-list", "--parents", "-n", "1", head, description="Reading the HEAD parents")
     if parents.decode("ascii").split()[1:] != [base]:
         raise RuntimeError(f"Extracted HEAD {head} differs from base_commit {base} and is not its only child")
-    numstat = git("diff", "--numstat", "--no-renames", base, head, description="Checking content changes")
-    raw = git("diff", "--raw", "--no-abbrev", "--no-renames", base, head, description="Checking mode changes")
-    content_changed = any(line.split("\t")[:2] != ["0", "0"] for line in numstat.decode("utf-8").splitlines())
-    # --raw lines: ":<old mode> <new mode> <old blob> <new blob> <status>\t<path>"
-    entries = [line.split("\t", 1)[0].split() for line in raw.decode("utf-8").splitlines()]
-    mode_only = all(len(entry) == 5 and entry[4] == "M" and entry[2] == entry[3] for entry in entries)
-    if content_changed or not mode_only:
-        raise RuntimeError(f"Extracted HEAD {head} changes file contents relative to base_commit {base}")
+    raw = git("diff", "--raw", "-z", "--no-abbrev", "--no-renames", base, head,
+              description="Checking mode changes")
+    numstat = git("diff", "--numstat", "-z", "--no-renames", base, head, description="Checking content changes")
+    offender = first_content_change(raw, numstat)
+    if offender is not None:
+        raise RuntimeError(f"Extracted HEAD {head} changes file contents relative to base_commit {base}. "
+                           f"First offending line: {offender}")
 
 
 def prepare_workspace(instance, workspace, trusted_git, project):
