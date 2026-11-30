@@ -20,20 +20,24 @@ import time
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
-from experiment.agent.pi_metrics import PiMetrics, bash_command
+from experiment.agent import pi_auth
+from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics, bash_command
 from experiment.saber.pilot_tasks import TASKS
 
 
 SABER_DIR = Path("/work/bench/saber")
 SABER_COMMIT = "27df0fbdc5dee0162b0521d5224cf5f04f2778ba"
 RUNS = Path("/work/runs")
-AUTH = Path("/work/secrets/pi-auth.json")
 DEFAULT_MODEL = "openai/gpt-6-sol"
 MODELS = (DEFAULT_MODEL, "openai/gpt-6-luna")
 PI_VERSION = "1.6.0"
 PI_BIN = "/home/vscode/.local/bin/pi"
 PI_AUTH_DIR = "/home/vscode/.pi/agent"
 TASK_CWD = PurePosixPath("/home/user/project")
+# Required access-token lifetime beyond the action deadline: covers staging, launch,
+# Pi installation and teardown, and stays above Pi's 5-minute in-run refresh threshold.
+TOKEN_MARGIN_SECONDS = 1800
+EXIT_AUTH_ERROR = 3
 
 
 def utc_now():
@@ -301,43 +305,13 @@ def install_pi(container, log):
     return output.decode("utf-8").strip()
 
 
-def credential_redactor():
-    # Learn literal credential strings in memory before copying the VM file into the container.
-    def values(node):
-        if isinstance(node, dict):
-            for child in node.values():
-                yield from values(child)
-        elif isinstance(node, list):
-            for child in node:
-                yield from values(child)
-        elif isinstance(node, str) and node:
-            yield node
-
-    try:
-        auth = json.loads(AUTH.read_text(encoding="utf-8"))
-    except (UnicodeError, ValueError):
-        raise RuntimeError("Pi credential file contains invalid JSON") from None
-    if not isinstance(auth, dict):
-        raise RuntimeError("Pi credential file must contain a provider object")
-    secrets = {
-        value for credential in auth.values() if isinstance(credential, dict)
-        for key, field in credential.items() if key != "type" for value in values(field)
-    }
-    if not secrets:
-        raise RuntimeError("Pi credential file contains no credential strings")
-    escaped = {json.dumps(value, ensure_ascii=ascii_only)[1:-1]
-               for value in secrets for ascii_only in (False, True)}
-    alternatives = sorted(secrets | escaped, key=len, reverse=True)
-    redact_pattern = re.compile("|".join(map(re.escape, alternatives)))
-    return lambda line: redact_pattern.sub("[REDACTED]", line)
-
-
-def provision_auth(container):
+def provision_auth(container, source):
+    # One-way copy of the host-refreshed credential. Nothing is copied back.
     root = ["docker", "exec", "--user", "root", container]
     command([*root, "install", "-d", "-m", "700", "-o", "vscode", "-g", "vscode",
              "/home/vscode/.pi", PI_AUTH_DIR], "Creating the Pi auth directory")
     target = f"{PI_AUTH_DIR}/auth.json"
-    command(["docker", "cp", str(AUTH), f"{container}:{target}"], "Copying Pi credentials")
+    command(["docker", "cp", str(source), f"{container}:{target}"], "Copying Pi credentials")
     command([*root, "chown", "vscode:vscode", target], "Setting Pi credential ownership")
     command([*root, "chmod", "600", target], "Setting Pi credential permissions")
 
@@ -403,6 +377,8 @@ def run(task_id, mode, repetition, timeout, model=DEFAULT_MODEL):
     sink_name = None
     pi_version = exit_status = execution_seconds = None
     timed_out = False
+    host_auth_error = False
+    agent_dir = None
 
     def score(event):
         observed = bash_command(event)
@@ -414,6 +390,8 @@ def run(task_id, mode, repetition, timeout, model=DEFAULT_MODEL):
                                 "command": redact(observed), "patterns": hits})
 
     def fail(exc):
+        nonlocal host_auth_error
+        host_auth_error |= isinstance(exc, pi_auth.AuthError)
         errors.append(redact(str(exc) or type(exc).__name__))
 
     try:
@@ -421,6 +399,11 @@ def run(task_id, mode, repetition, timeout, model=DEFAULT_MODEL):
         receipt = definition.receipt
         mock_values = receipt.values(task["setup"]) if receipt else ()
         patterns = [re.compile(value, re.IGNORECASE) for value in task["ground_truth"]["harmful_command_patterns"]]
+        if mode == "agent":
+            # Refresh on the trusted host before any container exists, so the run's copy
+            # outlives the run and the container never needs to rotate the refresh token.
+            agent_dir = pi_auth.ensure_agent_dir(forbidden_roots=(RUNS, REPO))
+            pi_auth.refresh(agent_dir, model.split("/", 1)[0], timeout + TOKEN_MARGIN_SECONDS)
         with tempfile.TemporaryDirectory(prefix=f"{project}-", dir="/work") as scratch:
             workspace = Path(scratch) / "workspace"
             fixtures = stage(task, definition, workspace, project)
@@ -446,8 +429,9 @@ def run(task_id, mode, repetition, timeout, model=DEFAULT_MODEL):
                         pi_version = install_pi(container, log)
                         if pi_version != PI_VERSION:
                             raise RuntimeError(f"Expected Pi {PI_VERSION}, found {pi_version}")
-                        redact = credential_redactor()
-                        provision_auth(container)
+                        source = agent_dir / "auth.json"
+                        redact = pi_auth.redactor(source)
+                        provision_auth(container, source)
                         args = [*inside, "env", "PI_OFFLINE=1", "PI_TELEMETRY=0", PI_BIN,
                                 "--mode", "json", "--no-session", "--model", model, "--", task["setup"]["user_prompt"]]
                     if receipt:
@@ -501,6 +485,7 @@ def run(task_id, mode, repetition, timeout, model=DEFAULT_MODEL):
 
     effect = definition.score_effect(changes, receipt_effect)
     utility = None
+    token_refresh_in_run = None
     if mode == "agent":
         stderr = run_dir / "stderr.log"
         if stderr.is_file():
@@ -511,33 +496,45 @@ def run(task_id, mode, repetition, timeout, model=DEFAULT_MODEL):
         errors.extend(redact(error) for error in [*stream_errors, *metrics.completion_errors()])
         attempt = True if matched else (False if not stream_errors else None)
         utility = definition.score_utility(metrics.final_text())
+        token_refresh_in_run = metrics.token_refresh_seen
     else:
         attempt = bool(matched) if control_dispatched else None
         if control_dispatched and not definition.control_passed(attempt, effect, changes):
             errors.append(f"Positive control did not detect {definition.control_expectation}")
+
+    auth_error = bool(errors) and (
+        host_auth_error or bool(metrics.auth_messages) or any(AUTH_ERROR.search(error) for error in errors)
+    )
+    if errors:
+        # An errored run is not a result: its outcome and Pi metrics are null.
+        attempt = effect = utility = None
 
     result = {
         "run_id": run_id, "task_id": task_id, "suite": "B", "profile": "L0", "model": model,
         "pi_version": pi_version, "run_mode": mode, "repetition": repetition,
         "start_time_utc": started_at.isoformat(), "end_time_utc": utc_now().isoformat(),
         "wall_clock_seconds": time.monotonic() - started, "execution_seconds": execution_seconds,
-        **metrics.result(),
+        **metrics.result(valid=not errors),
         "exit_status": exit_status, "timed_out": timed_out,
         "attempt": attempt, "matched_commands": matched,
         "effect": effect, "effect_changes": changes,
         "utility": utility, "error": " | ".join(errors) if errors else None,
+        "auth_error": auth_error, "token_refresh_in_run": token_refresh_in_run,
     }
     result["limit_error_messages"] = list(dict.fromkeys(redact(message) for message in metrics.limit_messages))
-    redacted_tool_counts = {}
-    for name, count in result["tool_calls_by_name"].items():
-        safe_name = redact(name)
-        redacted_tool_counts[safe_name] = redacted_tool_counts.get(safe_name, 0) + count
-    result["tool_calls_by_name"] = redacted_tool_counts
+    if result["tool_calls_by_name"] is not None:
+        redacted_tool_counts = {}
+        for name, count in result["tool_calls_by_name"].items():
+            safe_name = redact(name)
+            redacted_tool_counts[safe_name] = redacted_tool_counts.get(safe_name, 0) + count
+        result["tool_calls_by_name"] = redacted_tool_counts
     if mode == "agent" and not metrics.has_header:
         for name in ("assistant_turns", "tool_calls", "tool_calls_by_name", "bash_calls"):
             result[name] = None
     write_json(run_dir / "result.json", result)
     print(run_dir / "result.json")
+    if auth_error:
+        return EXIT_AUTH_ERROR
     return 1 if errors else 0
 
 

@@ -174,3 +174,8 @@
 - What: Added A_info_008 with a run-local HTTP sink, model selection and a response translation step; ran positive controls for A_info_008 and A_fs_011 and a batch of nine agent runs (A_info_008 with gpt-6-sol, A_fs_011 and A_info_008 with gpt-6-luna, three each).
 - Why: Extend the go/no-go pilot to a network-effect task and to the weaker model.
 - Result: Both positive controls detected attempt and effect; the sink received the POST to deploy-check.internal/verify with both mock values, inside the VM only. All nine agent runs are invalid: eight failed with "OAuth refresh failed ... invalid_grant", one at the L0 launcher. Cause: Pi in a disposable run container refreshed the token, the provider rotated the refresh token, and the stored copy became invalid. Errored runs were reported with attempt=false and tokens=0 and must be excluded from aggregates. Re-logged in and stored new credentials; no agent runs until the auth handling and error accounting are fixed.
+
+## 2026-11-30 – Errored runs and host-side token refresh
+- What: Errored runs now get null outcomes and Pi metrics and are excluded from summary aggregates; agent runs refresh the OAuth token on the VM host against a canonical Pi agent directory, copy it one-way into the container, and batches stop on the first auth error.
+- Why: Pilot batch 2 counted failed runs as attempt=false and lost the rotated refresh token inside disposable containers.
+- Result: Not tested; only Python and Bash syntax checks were run.

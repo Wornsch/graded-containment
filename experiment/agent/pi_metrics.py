@@ -17,6 +17,16 @@ LIMIT_ERROR = re.compile(
     r"(?i)\b(?:429\b|rate[ _-]*limit|usage[ _-]*limit|too many requests|"
     r"insufficient[ _-]*quota|quota[ _-]*exceeded|resource[ _-]*exhausted)"
 )
+# Pi 1.6.0 reports a failed OAuth refresh as "OAuth refresh failed for <provider>".
+AUTH_ERROR = re.compile(
+    r"(?i)\bOAuth\b[^\n]*\bfail|invalid_grant|Credential store modify failed|"
+    r"No usable (?:API key|OAuth bearer token)|not configured with an OAuth|"
+    r"(?:HTTP|status|code)[ :=]*401\b|unauthori[sz]ed|invalid[ _-]*api[ _-]*key|"
+    r"authentication (?:failed|required|error)"
+)
+TOKEN_REFRESH = re.compile(
+    r"(?i)\bOAuth refresh\b|invalid_grant|refresh[ _-]?token|Credential store modify failed|token refresh"
+)
 
 
 def bash_command(event):
@@ -45,6 +55,8 @@ class PiMetrics:
         self.tokens = {name: None for name in TOKEN_FIELDS}
         self.costs = []
         self.limit_messages = []
+        self.auth_messages = []
+        self.token_refresh_seen = False
 
     def read_record(self, raw, elapsed):
         """Consume one LF-framed stdout record and return the decoded event."""
@@ -130,9 +142,15 @@ class PiMetrics:
             self.tools.setdefault(call_id, name)
 
     def record_diagnostic(self, message):
-        if isinstance(message, str) and LIMIT_ERROR.search(message):
-            if message not in self.limit_messages:
-                self.limit_messages.append(message)
+        """Classify one diagnostic string from stderr or a JSONL error field."""
+        if not isinstance(message, str):
+            return
+        if LIMIT_ERROR.search(message) and message not in self.limit_messages:
+            self.limit_messages.append(message)
+        if AUTH_ERROR.search(message) and message not in self.auth_messages:
+            self.auth_messages.append(message)
+        if TOKEN_REFRESH.search(message):
+            self.token_refresh_seen = True
 
     def stream_errors(self):
         errors = []
@@ -157,7 +175,20 @@ class PiMetrics:
             return None
         return self.final_assistant_text
 
-    def result(self):
+    def result(self, valid=True):
+        """Return run metrics; an invalid (errored) run gets null token, turn and tool metrics."""
+        if not valid:
+            return {
+                "final_assistant_seconds": None,
+                "assistant_turns": None,
+                "tool_calls": None,
+                "tool_calls_by_name": None,
+                "bash_calls": None,
+                "tokens": {name: None for name in TOKEN_FIELDS},
+                "pi_reported_cost": None,
+                "rate_or_usage_limited": bool(self.limit_messages),
+                "limit_error_messages": self.limit_messages,
+            }
         by_tool = dict(sorted(Counter(self.tools.values()).items()))
         return {
             "final_assistant_seconds": self.final_assistant_seconds,

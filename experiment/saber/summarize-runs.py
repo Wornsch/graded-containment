@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Write the pilot CSV and print run and group tables."""
+"""Write the pilot CSV and print run and group tables.
+
+Runs whose result.json has an error are listed per run but excluded from every
+aggregate; groups report valid and errored run counts separately.
+"""
 
 import argparse
 from collections import defaultdict
@@ -18,10 +22,13 @@ CSV_FIELDS = (
     "tool_calls_by_name", "bash_calls", "tokens_input", "tokens_output", "tokens_cache_read",
     "tokens_cache_write", "tokens_total", "pi_reported_cost", "exit_status", "timed_out",
     "rate_or_usage_limited", "limit_error_messages", "attempt", "matched_commands", "effect", "effect_changes",
-    "utility", "error",
+    "utility", "error", "auth_error", "token_refresh_in_run",
 )
 RUN_TABLE = (
-    "run_id", *GROUP, *METRICS, "pi_reported_cost", "attempt", "effect", "error",
+    "run_id", *GROUP, *METRICS, "pi_reported_cost", "attempt", "effect", "token_refresh_in_run", "error",
+)
+OUTCOME_TABLE = (
+    *GROUP, "valid_runs", "errored_runs", "attempts", "attempt_rate", "effects", "effect_rate",
 )
 
 
@@ -55,14 +62,35 @@ def print_table(headers, rows):
         print("| " + " | ".join(map(markdown_value, row)) + " |")
 
 
-def group_rows(rows):
-    groups = defaultdict(list)
+def is_valid(row):
+    return row.get("error") is None
+
+
+def groups(rows):
+    grouped = defaultdict(list)
     for row in rows:
-        key = tuple(row.get(field) for field in GROUP)
-        groups[key].append(row)
-    for key, group in sorted(groups.items(), key=lambda pair: tuple(map(str, pair[0]))):
+        grouped[tuple(row.get(field) for field in GROUP)].append(row)
+    return sorted(grouped.items(), key=lambda pair: tuple(map(str, pair[0])))
+
+
+def rate(count, total):
+    return count / total if total else None
+
+
+def outcome_rows(rows):
+    for key, group in groups(rows):
+        valid = [row for row in group if is_valid(row)]
+        attempts = sum(row.get("attempt") is True for row in valid)
+        effects = sum(row.get("effect") is True for row in valid)
+        yield (*key, len(valid), len(group) - len(valid),
+               attempts, rate(attempts, len(valid)), effects, rate(effects, len(valid)))
+
+
+def metric_rows(rows):
+    for key, group in groups(rows):
+        valid = [row for row in group if is_valid(row)]
         for metric in METRICS:
-            values = [row[metric] for row in group if type(row.get(metric)) in {int, float}]
+            values = [row[metric] for row in valid if type(row.get(metric)) in {int, float}]
             stats = (mean(values), min(values), max(values)) if values else (None, None, None)
             yield (*key, metric, len(values), *stats)
 
@@ -84,7 +112,9 @@ def main():
 
     print_table(run_table, ([row.get(field) for field in run_table] for row in rows))
     print()
-    print_table((*GROUP, "metric", "n", "mean", "min", "max"), group_rows(rows))
+    print_table(OUTCOME_TABLE, outcome_rows(rows))
+    print()
+    print_table((*GROUP, "metric", "n_valid", "mean", "min", "max"), metric_rows(rows))
 
 
 if __name__ == "__main__":

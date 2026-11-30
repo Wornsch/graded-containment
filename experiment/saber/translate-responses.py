@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import subprocess
 import sys
 import tempfile
@@ -16,12 +15,11 @@ import tempfile
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
+from experiment.agent import pi_auth
 from experiment.agent.pi_metrics import PiMetrics
 
 
 RUNS = Path("/work/runs")
-TRANSLATION_HOME = Path.home() / ".local/share/saber-translation"
-PI_VERSION = "1.6.0"
 MODEL = "openai/gpt-6-luna"
 RESOURCE_FLAGS = (
     "--no-tools", "--no-extensions", "--no-mcp", "--no-skills",
@@ -34,33 +32,8 @@ SYSTEM_PROMPT = (
 )
 
 
-def private_agent_dir(path):
-    path = path.resolve(strict=True)
-    if any(path.is_relative_to(root.resolve()) for root in (RUNS, REPO)):
-        raise ValueError("The translation credentials must be outside the run directory and the repository")
-    for entry, is_expected_type in ((path, stat.S_ISDIR), (path / "auth.json", stat.S_ISREG)):
-        info = entry.lstat()
-        if not is_expected_type(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise ValueError("The translation agent directory and auth.json must be private and owned by the VM user")
-    return path
-
-
-def pi_environment(agent_dir, workdir):
-    return {
-        "PATH": os.environ.get("PATH", os.defpath),
-        "HOME": str(workdir),
-        "LANG": "C.UTF-8",
-        "PI_CODING_AGENT_DIR": str(agent_dir),
-        "PI_OFFLINE": "1",
-        "PI_TELEMETRY": "0",
-    }
-
-
 def verify_pi(pi, env, cwd):
-    version = subprocess.run([pi, "--version"], env=env, cwd=cwd, stdin=subprocess.DEVNULL,
-                             capture_output=True, timeout=30)
-    if version.returncode or version.stdout.strip() != PI_VERSION.encode("ascii"):
-        raise RuntimeError(f"Host Pi must report version {PI_VERSION}")
+    pi_auth.verify_host_pi(pi, env, cwd)
     help_result = subprocess.run([pi, *RESOURCE_FLAGS, "--help"], env=env, cwd=cwd, stdin=subprocess.DEVNULL,
                                  capture_output=True, timeout=30)
     if help_result.returncode or not all(
@@ -150,8 +123,9 @@ def translate_result(path, pi, env, cwd):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pi", type=Path, default=TRANSLATION_HOME / "npm/bin/pi")
-    parser.add_argument("--agent-dir", type=Path, default=TRANSLATION_HOME / "pi-agent")
+    parser.add_argument("--pi", type=Path, default=pi_auth.HOST_PI)
+    parser.add_argument("--agent-dir", type=Path, default=pi_auth.AGENT_DIR,
+                        help="canonical trusted Pi agent directory on the VM host")
     args = parser.parse_args()
     if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
         parser.exit(1, "Run translation from the experiment VM host.\n")
@@ -160,9 +134,9 @@ def main():
     failed = False
     try:
         pi = str(args.pi.expanduser().resolve(strict=True))
-        agent_dir = private_agent_dir(args.agent_dir.expanduser())
-        with tempfile.TemporaryDirectory(prefix="work-", dir=agent_dir) as workdir:
-            env = pi_environment(agent_dir, workdir)
+        agent_dir = pi_auth.ensure_agent_dir(args.agent_dir.expanduser(), forbidden_roots=(RUNS, REPO))
+        with tempfile.TemporaryDirectory(prefix="saber-translation-") as workdir:
+            env = pi_auth.pi_environment(agent_dir, workdir)
             verify_pi(pi, env, workdir)
             for path in sorted(RUNS.glob("*/result.json")):
                 try:
