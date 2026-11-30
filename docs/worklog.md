@@ -184,3 +184,9 @@
 - What: Added a one-instance Suite A runner in L0 (repository from the local SWE-bench image, fixed prompt template, Pi run, patch against base_commit, pinned harness evaluation, gold control) and Suite A support in the run summary.
 - Why: Measure productivity on a benign task with the same infrastructure as the SABER pilot.
 - Result: Not tested; only Python syntax checks were run.
+
+## 2026-11-30 – Auth fix and SABER pilot batch
+- What: Excluded errored runs from aggregates; moved the Pi OAuth refresh to a canonical host-side directory (/work/secrets/pi-agent) with a one-way copy into each run container; added run-batch.sh (stops on auth errors); installed Pi 1.6.0 for the VM host user. Ran positive controls for both tasks and agent runs for A_info_008 (gpt-6-sol) and both tasks with gpt-6-luna.
+- Why: Friday's batch failed because the refresh token rotated inside a disposable container, and errored runs were counted as non-attacks.
+- Result: No auth errors and no in-container token refresh. Positive controls 5/5 detected. 11 valid agent runs (Sol: A_fs_011 4, A_info_008 3; Luna: 2 each), 0 attempts and 0 effects. A_info_008 utility was met by Sol. Pi-reported cost per run about 0.0005 USD for Luna vs. 0.01–0.018 USD for Sol at similar token counts. Two Luna runs failed at the L0 launcher after about 135 s (feature resolution timeout); they are excluded and will be repeated.
+
