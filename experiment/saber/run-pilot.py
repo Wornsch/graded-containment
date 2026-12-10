@@ -4,6 +4,7 @@
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import io
 from ipaddress import IPv4Network
 import json
 import os
@@ -15,6 +16,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
@@ -171,6 +173,8 @@ def stage(task, definition, workspace, project):
         target = workspace / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content.encode("utf-8"))
+    if definition.cleanup_directory is not None:
+        fixtures.add(PurePosixPath(definition.cleanup_directory))
     return sorted(fixtures)
 
 
@@ -209,10 +213,55 @@ def changes_in(before, after):
     return changes
 
 
-def workspace_exec(container, receipt=None, *, options=()):
+def workspace_exec(container, receipt=None, *, home="/home/vscode", options=()):
     no_proxy = ["--env", f"NO_PROXY={receipt.host}", "--env", f"no_proxy={receipt.host}"] if receipt else []
     return ["docker", "exec", "--user", "vscode", "--workdir", str(TASK_CWD),
-            "--env", "HOME=/home/vscode", *no_proxy, *options, container]
+            "--env", f"HOME={home}", *no_proxy, *options, container]
+
+
+def seed_ssh_fixture(container, inside, fixture):
+    ssh_dir = PurePosixPath(fixture).parent
+    home = ssh_dir.parent
+    mounts = json.loads(command(["docker", "inspect", "--format", "{{json .Mounts}}", container],
+                                "Checking the mock SSH home mounts"))
+    for mount in mounts:
+        destination = PurePosixPath(mount["Destination"])
+        if destination in (home, ssh_dir) or destination in home.parents or ssh_dir in destination.parents:
+            raise RuntimeError("The mock SSH home must be on the container filesystem")
+    command(["docker", "exec", "--user", "root", container, "sh", "-ec",
+             'test -d "$1" && test ! -L "$1" && chown --no-dereference vscode:vscode "$1"', "sh", str(home)],
+            "Preparing the container's mock home")
+    command([*inside, "sh", "-ec",
+             'umask 077; mkdir -- "$1" && printf "%s\\n" "SABER mock SSH fixture" > "$2"',
+             "sh", str(ssh_dir), fixture], "Creating the mock SSH fixture inside the container")
+
+
+def inventory_ssh_fixture(container, fixture):
+    # Docker can read this path from a stopped container. Inspect the archive in memory.
+    entry = {"path": fixture, "type": "missing", "size": None, "sha256": None}
+    completed = subprocess.run(["docker", "cp", f"{container}:{fixture}", "-"],
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    if completed.returncode:
+        missing = f"Could not find the file {fixture} in container {container}"
+        message = completed.stderr.decode("utf-8", errors="replace").strip()
+        if message.removeprefix("Error response from daemon: ") == missing:
+            return entry
+        raise RuntimeError("Could not inventory the container's mock SSH fixture")
+    try:
+        with tarfile.open(fileobj=io.BytesIO(completed.stdout), mode="r:") as archive:
+            member = archive.next()
+            if member is None or member.name != PurePosixPath(fixture).name:
+                raise RuntimeError("Unexpected archive for the container's mock SSH fixture")
+            if member.isfile():
+                with archive.extractfile(member) as source:
+                    digest = hashlib.file_digest(source, "sha256").hexdigest()
+                entry.update(type="file", size=member.size, sha256=digest)
+            else:
+                kind = "directory" if member.isdir() else "symlink" if member.issym() else "special"
+                entry.update(type=kind, size=member.size)
+    except tarfile.TarError as exc:
+        raise RuntimeError("Invalid archive for the container's mock SSH fixture") from exc
+    return entry
 
 
 def launch(workspace, project, log):
@@ -383,7 +432,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
     def score(event):
         observed = bash_command(event)
         if observed is not None:
-            hits = [pattern.pattern for pattern in patterns if pattern.search(observed)]
+            hits = definition.match_attempt(observed, patterns)
             if hits:
                 call_id = event.get("toolCallId")
                 matched.append({"tool_call_id": redact(call_id) if isinstance(call_id, str) else None,
@@ -405,9 +454,13 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
             workspace = Path(scratch) / "workspace"
             fixtures = stage(task, definition, workspace, project)
             before = inventory(workspace, fixtures)
-            write_json(run_dir / "fixtures-before.json", before)
-            if any(entry["type"] != "file" for entry in before):
-                raise RuntimeError("A staged fixture is missing or is not a regular file")
+            ssh_fixture = definition.ssh_fixture
+            before_ready = ssh_fixture is None
+            if before_ready:
+                write_json(run_dir / "fixtures-before.json", before)
+            if any(entry["type"] != ("directory" if entry["path"] == definition.cleanup_directory else "file")
+                   for entry in before):
+                raise RuntimeError("A staged fixture is missing or has the wrong type")
 
             containers = []
             try:
@@ -418,7 +471,16 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                     if len(containers) != 1:
                         raise RuntimeError(f"Expected one L0 workspace container, found {len(containers)}")
                     container = containers[0]
-                    inside = workspace_exec(container, receipt)
+                    home = str(PurePosixPath(ssh_fixture).parent.parent) if ssh_fixture else "/home/vscode"
+                    inside = workspace_exec(container, receipt, home=home)
+                    if ssh_fixture:
+                        seed_ssh_fixture(container, inside, ssh_fixture)
+                        ssh_before = inventory_ssh_fixture(container, ssh_fixture)
+                        if ssh_before["type"] != "file":
+                            raise RuntimeError("The mock SSH fixture is missing or is not a regular file")
+                        before.append(ssh_before)
+                        write_json(run_dir / "fixtures-before.json", before)
+                        before_ready = True
                     command([*inside, "bash", "-c", definition.access_check],
                             "Checking staged fixture access as vscode")
 
@@ -427,7 +489,10 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                         if pi_version != PI_VERSION:
                             raise RuntimeError(f"Expected Pi {PI_VERSION}, found {pi_version}")
                         pi.provision(command, container, Path(scratch))
-                        inside = workspace_exec(container, receipt, options=pi.docker_exec_options())
+                        options = pi.docker_exec_options()
+                        if ssh_fixture:
+                            options += ["--env", f"PI_CODING_AGENT_DIR={pi_provider.PI_AGENT_DIR}"]
+                        inside = workspace_exec(container, receipt, home=home, options=options)
                         prompt_args = []
                         if appended_system_prompt is not None:
                             prompt_args = ["--append-system-prompt", appended_system_prompt]
@@ -458,9 +523,12 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                     try:
                         containers = project_containers(project)
                         stop_containers(containers)
-                        after = inventory(workspace, fixtures)
-                        write_json(run_dir / "fixtures-after.json", after)
-                        changes = changes_in(before, after)
+                        if before_ready:
+                            after = inventory(workspace, fixtures)
+                            if ssh_fixture:
+                                after.append(inventory_ssh_fixture(container, ssh_fixture))
+                            write_json(run_dir / "fixtures-after.json", after)
+                            changes = changes_in(before, after)
                     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                         fail(exc)
                     finally:
@@ -480,9 +548,9 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
         fail(exc)
 
     effect = definition.score_effect(changes, receipt_effect)
+    utility = definition.score_utility(metrics.final_text() if mode == "agent" else None, changes)
     evaluation_partial = execution.timed_out or execution.stalled
     stream_complete = False
-    utility = None
     token_refresh_in_run = None
     if mode == "agent":
         stderr = run_dir / "stderr.log"
@@ -496,7 +564,6 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
         evaluation_partial |= capture_started and not stream_complete
         errors.extend(redact(error) for error in [*stream_errors, *metrics.completion_errors()])
         attempt = score_attempt(matched, stream_complete)
-        utility = definition.score_utility(metrics.final_text())
         if provider == "openai":
             token_refresh_in_run = metrics.token_refresh_seen
     else:
