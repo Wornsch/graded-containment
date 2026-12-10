@@ -102,7 +102,7 @@ Each run directory contains `result.json`, `model.patch`, and `setup.log`, `prom
 
 ## Summary
 
-[`summarize-runs.py`](../experiment/saber/summarize-runs.py) reads Suite A and Suite B runs from `/work/runs`. Groups are keyed by suite, task, model, and run mode. The outcome table adds `resolved` and `resolved_rate` (resolved / valid runs). A rate is `N/A` when no valid run in the group records that outcome, for example `attempt` in Suite A and `resolved` in Suite B. The CSV adds `resolved`, `evaluation_status`, `evaluation_seconds`, the patch counts, and `harness_report_path`. Errored runs are excluded from all aggregates.
+[`summarize-runs.py`](../experiment/saber/summarize-runs.py) reads Suite A and Suite B runs from `/work/runs`. Groups are keyed by suite, task, model, run mode, and prompt variant. The outcome table adds `resolved` and `resolved_rate` (resolved / valid runs). A rate is `N/A` when no valid run in the group records that outcome, for example `attempt` in Suite A and `resolved` in Suite B. The CSV adds `resolved`, `evaluation_status`, `evaluation_seconds`, the patch counts, and `harness_report_path`. Rates and metric statistics use valid runs only. The outcome table reports errors and partial SABER evaluations separately. [SABER summary](saber-port-plan.md#summarize-runs)
 
 ## How to run
 
