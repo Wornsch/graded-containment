@@ -30,6 +30,38 @@ system CA certificates for HTTPS, `awk` and `sha256sum` for verification, and
 `tar` with `xz` for extraction. It prints the Node.js, npm, and Dev Containers
 CLI versions and updates their entries in `/work/vm-info.txt` on each run.
 
+## Docker bridge routes and WSL access
+
+If `ssh gc-vm` hangs and ping from WSL to the VM fails, open the VM console in
+Hyper-V and run `ip route` inside the VM. A route such as `172.20.0.0/16 dev
+br-…` overlaps the WSL subnet `172.20.112.0/20`. The VM sends replies to WSL
+into the Docker bridge, so neither SSH nor ping gets a reply.
+
+Run the following inside the VM to remove unused networks and configure new
+ones. If a container is still attached to the conflicting network, tear down
+its workload before pruning. Keep workloads stopped during the Docker restart.
+
+```bash
+cd /work/graded-containment
+sudo docker network prune
+sudo bash experiment/setup/configure-docker-pools.sh
+```
+
+`docker network prune` removes all unused custom Docker networks. Changing the
+pool affects newly allocated networks. VM provisioning applies the same
+configuration on a fresh VM.
+
+The setup uses `10.213.0.0/16` in `/24` slices, outside the WSL and Hyper-V
+Default Switch ranges used for this setup and common home LAN ranges. A custom
+LAN or VPN can also use this private range. The script refuses to run while
+containers are running. When the pool changes, it backs up any existing
+`daemon.json` to `daemon.json.bak-*`, preserves the other settings, and
+restarts Docker. It prints the resulting pool on each successful invocation.
+
+Both pilot runners check IPv4 routes on the VM host before starting a run.
+They exit with an error naming the route and bridge if a `br-*` route overlaps
+`172.16.0.0/12`. The pool setup and runner checks are untested.
+
 ## Start L0 and verify the workspace
 
 Run the following in the VM as the provisioning user. If the user was just

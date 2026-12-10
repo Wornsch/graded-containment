@@ -5,6 +5,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
+from ipaddress import IPv4Network
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -64,6 +65,31 @@ def command(args, description, *, timeout=60):
         message = f"{description} failed (exit {completed.returncode})"
         raise RuntimeError(f"{message}. {detail}" if detail else message)
     return completed.stdout
+
+
+def check_docker_bridge_routes():
+    protected = IPv4Network("172.16.0.0/12")
+    try:
+        routes = json.loads(command(
+            ["ip", "-j", "-4", "route", "show", "table", "all"], "Reading VM host IPv4 routes", timeout=10,
+        ))
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"Could not check VM host IPv4 routes with iproute2. {exc}") from exc
+
+    for route in routes:
+        devices = [route.get("dev", "")]
+        devices.extend(hop.get("dev", "") for hop in route.get("nexthops", ()))
+        bridge = next((device for device in devices if device.startswith("br-")), None)
+        if bridge is None:
+            continue
+        destination = route["dst"]
+        network = IPv4Network("0.0.0.0/0" if destination == "default" else destination, strict=False)
+        if network.overlaps(protected):
+            raise RuntimeError(
+                f"Docker bridge route {destination} dev {bridge} overlaps {protected} on the VM host. "
+                "Run 'sudo docker network prune' on the VM to remove unused networks and apply "
+                "experiment/setup/configure-docker-pools.sh before retrying."
+            )
 
 
 def load_task(task_id):
@@ -407,6 +433,12 @@ def capture(args, run_dir, seconds, metrics, score_event, redact, on_timeout, *,
 
 
 def run(task_id, mode, repetition, timeout, model=None, *, provider="openai"):
+    try:
+        check_docker_bridge_routes()
+    except RuntimeError as exc:
+        print(f"Preflight failed: {exc}", file=sys.stderr)
+        return 1
+
     if model is None:
         model = PROVIDER_MODELS[provider][0]
     definition = TASKS[task_id]

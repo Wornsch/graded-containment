@@ -14,6 +14,7 @@
 set -euo pipefail
 
 log() { printf '\033[1;34m[provision]\033[0m %s\n' "$*"; }
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 [[ -f /etc/os-release ]] && . /etc/os-release
 log "Host: ${PRETTY_NAME:-unknown}, kernel $(uname -r)"
@@ -24,7 +25,7 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get upgrade -yq
 
 log "Base packages"
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq \
-  ca-certificates curl git jq make rsync \
+  ca-certificates curl git iproute2 jq make rsync \
   python3 python3-venv python3-pip
 
 log "Removing conflicting distro packages (if any)"
@@ -50,6 +51,9 @@ sudo apt-get update -q
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq \
   docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 sudo systemctl enable --now docker
+
+log "Docker address pools"
+sudo bash "$script_dir/configure-docker-pools.sh"
 
 # The runner user drives Docker in the VM. This is the VM's own daemon,
 # separate from the workstation; profile containers never get this socket

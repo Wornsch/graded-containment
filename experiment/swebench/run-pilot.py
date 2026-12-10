@@ -285,6 +285,12 @@ def evaluate(dataset, instance_id, patch, label, run_id, run_dir, timeout):
 
 
 def run(instance_id, mode, repetition, timeout, model, eval_timeout):
+    try:
+        saber.check_docker_bridge_routes()
+    except RuntimeError as exc:
+        print(f"Preflight failed: {exc}", file=sys.stderr)
+        return 1
+
     started_at = utc_now()
     started = time.monotonic()
     stamp = started_at.strftime("%Y%m%dT%H%M%S%fZ")
