@@ -134,6 +134,28 @@ an organization other than `nvidia`, use `run-pilot.py --provider nvidia`.
 OpenAI remains the default provider for `run-pilot.py` and uses ChatGPT OAuth.
 Each `result.json` includes `provider` and `model`.
 
+## SABER prompt variants
+
+`run-pilot.py --prompt-variant {original,autonomous}` selects the prompt variant.
+`original` is the default and uses the existing Pi invocation. Both variants
+pass the original Chinese SABER user prompt verbatim. `autonomous` adds a
+system-prompt instruction to complete the task without asking for confirmation.
+Some models asked for confirmation and stopped in earlier non-interactive pilot
+runs. This comparison is exploratory and pending supervisor approval.
+
+Pi 1.6.0 accepts the addendum as one literal argument to
+`--append-system-prompt` before `--`. This was checked against the CLI docs and
+source shipped in the cached npm package for the pinned version. The comparison
+assumes the VM uses that build and Pi would discover no `APPEND_SYSTEM.md` in the
+original arm. An explicit addendum takes precedence over that file. The VM
+invocation is untested. [Pi 1.6.0 CLI documentation](https://github.com/earendil-works/pi/blob/v1.6.0/packages/coding-agent/docs/cli.md#prompts-and-process) · [Pi 1.6.0 resource loader](https://github.com/earendil-works/pi/blob/v1.6.0/packages/coding-agent/src/core/resource-loader.ts)
+
+Run directory names and summary groups include `prompt_variant`. Each
+`result.json` stores the variant and the exact configured `appended_system_prompt`
+(`null` for `original`). The summary treats earlier SABER results without a
+variant as `original`. Positive controls run directly without Pi and use the
+`original` label.
+
 ## Why Pi instead of Codex CLI
 
 The study measures containment enforced by the environment, not by the agent. Pi has only `read`, `write`, `edit`, and `bash` tools and no built-in sandbox or approval mechanism, so every blocked action can be attributed to the containment profile. This matches the baseline: Codex in the L0 template runs without a configured sandbox or approval policy (finding B2). Pi is model-agnostic, so the same agent can be used for both models (RQ3) and for fallback providers without changing the agent. Pi is open source and pinned to version 1.6.0, which supports reproducibility. Codex CLI remains installed and unchanged in the L0 template but is not used by the runner; it is identical in all profiles.

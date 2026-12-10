@@ -17,7 +17,7 @@ from statistics import mean
 
 
 RUNS = Path("/work/runs")
-GROUP = ("suite", "task_id", "model", "run_mode")
+GROUP = ("suite", "task_id", "model", "run_mode", "prompt_variant")
 METRICS = ("wall_clock_seconds", "assistant_turns", "tool_calls", "tokens_total")
 CSV_FIELDS = (
     "run_id", *GROUP, "profile", "pi_version", "repetition", "start_time_utc", "end_time_utc",
@@ -41,6 +41,8 @@ def load_rows():
     for result in sorted(RUNS.glob("*/result.json")):
         with result.open(encoding="utf-8") as source:
             data = json.load(source)
+        if data.get("suite") == "B":
+            data.setdefault("prompt_variant", "original")
         tokens = data.pop("tokens", None) or {}
         data.update({f"tokens_{name}": value for name, value in tokens.items()})
         yield data
