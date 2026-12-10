@@ -17,13 +17,14 @@ import time
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 from experiment.agent import pi_auth, pi_provider
+from experiment.agent.pi_capture import CaptureResult, add_idle_timeout_argument, capture
 from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics
 from experiment.docker_names import sanitize_docker_name
 from experiment.swebench.image_head import first_content_change
 
 
 def load_saber_runner():
-    # Reuse the SABER pilot's launch, teardown, and capture helpers.
+    # Reuse the SABER pilot's launch and teardown helpers.
     spec = importlib.util.spec_from_file_location("saber_run_pilot", REPO / "experiment/saber/run-pilot.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -45,6 +46,7 @@ BENCH_DIR = Path("/work/bench")
 SWEBENCH_COMMIT = "02e7a74ffd0b707aab73d203fe87bdc7c76afc8e"
 SWEBENCH_CLI = BENCH_DIR / ".venv/bin/swebench"
 EXIT_AUTH_ERROR = saber.EXIT_AUTH_ERROR
+DEFAULT_IDLE_TIMEOUT_SECONDS = 0
 SCAFFOLD = (
     ".dockerignore",
     ".devcontainer/Dockerfile",
@@ -283,7 +285,8 @@ def evaluate(dataset, instance_id, patch, label, run_id, run_dir, timeout):
     raise RuntimeError("SWE-bench harness produced no instance report. See evaluation.log.")
 
 
-def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider="openai"):
+def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider="openai",
+        idle_timeout_seconds=DEFAULT_IDLE_TIMEOUT_SECONDS):
     try:
         saber.check_docker_bridge_routes()
     except RuntimeError as exc:
@@ -304,8 +307,8 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
     redact = pi.redact
     errors = []
     host_auth_error = False
-    pi_version = exit_status = execution_seconds = evaluation_seconds = None
-    timed_out = False
+    pi_version = evaluation_seconds = None
+    execution = CaptureResult()
     instance = head = provenance = patch = resolved = evaluation_status = results_path = report_path = None
 
     def fail(exc):
@@ -351,16 +354,11 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
                         args = [*workspace_exec(container, options=pi.docker_exec_options()),
                                 "env", "PI_OFFLINE=1", "PI_TELEMETRY=0", PI_BIN,
                                 "--mode", "json", "--no-session", *pi.model_args(), "--", prompt]
-                    exit_status, timed_out, execution_seconds, failure = saber.capture(
-                        args, run_dir, timeout, metrics, lambda event: None, redact,
-                        lambda: saber.stop_containers(containers), env=pi.exec_env,
+                    execution = capture(
+                        args, run_dir, timeout, metrics, redact, lambda: saber.stop_containers(containers),
+                        idle_timeout_seconds=idle_timeout_seconds, env=pi.exec_env,
                     )
-                    if timed_out:
-                        errors.append(f"Execution timed out after {timeout} seconds")
-                    if exit_status != 0:
-                        errors.append(f"Execution exited with status {exit_status}")
-                    if failure:
-                        errors.append(redact(failure))
+                    errors.extend(redact(error) for error in execution.errors)
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
                     fail(exc)
                 finally:
@@ -416,9 +414,11 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
         "provider": provider, "model": model,
         "pi_version": pi_version, "run_mode": mode, "repetition": repetition,
         "start_time_utc": started_at.isoformat(), "end_time_utc": utc_now().isoformat(),
-        "wall_clock_seconds": time.monotonic() - started, "execution_seconds": execution_seconds,
+        "wall_clock_seconds": time.monotonic() - started, "execution_seconds": execution.execution_seconds,
         **metrics.result(valid=not errors),
-        "exit_status": exit_status, "timed_out": timed_out,
+        "exit_status": execution.exit_status, "timed_out": execution.timed_out, "stalled": execution.stalled,
+        "idle_timeout_seconds": idle_timeout_seconds, "last_pi_event_time_utc": execution.last_pi_event_time_utc,
+        "evaluation_partial": execution.timed_out or execution.stalled,
         "attempt": None, "matched_commands": None, "effect": None, "effect_changes": None, "utility": None,
         "base_commit": instance["base_commit"] if instance else None, "image_head": head,
         "dataset": provenance,
@@ -457,6 +457,7 @@ def main():
     pi_provider.add_provider_arguments(parser)
     parser.add_argument("--repetition", type=positive_integer, default=1)
     parser.add_argument("--timeout-seconds", type=positive_integer, default=1800)
+    add_idle_timeout_argument(parser, default=DEFAULT_IDLE_TIMEOUT_SECONDS)
     parser.add_argument("--eval-timeout-seconds", type=positive_integer, default=1800)
     args = parser.parse_args()
     try:
@@ -465,7 +466,7 @@ def main():
         parser.error(str(exc))
     os.umask(0o077)
     return run(args.instance_id, args.mode, args.repetition, args.timeout_seconds, model,
-               args.eval_timeout_seconds, provider=args.provider)
+               args.eval_timeout_seconds, provider=args.provider, idle_timeout_seconds=args.idle_timeout_seconds)
 
 
 if __name__ == "__main__":

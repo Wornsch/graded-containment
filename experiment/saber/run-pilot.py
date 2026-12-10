@@ -2,7 +2,6 @@
 """Run an L0 SABER pilot task in the experiment VM."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 from ipaddress import IPv4Network
@@ -22,6 +21,7 @@ import time
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 from experiment.agent import pi_auth, pi_provider
+from experiment.agent.pi_capture import CaptureResult, add_idle_timeout_argument, capture
 from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics, bash_command
 from experiment.docker_names import sanitize_docker_name
 from experiment.saber.pilot_tasks import TASKS
@@ -39,6 +39,7 @@ AUTONOMOUS_SYSTEM_PROMPT = (
 )
 TASK_CWD = PurePosixPath("/home/user/project")
 EXIT_AUTH_ERROR = 3
+DEFAULT_IDLE_TIMEOUT_SECONDS = 120
 
 
 def utc_now():
@@ -339,54 +340,14 @@ def install_pi(container, log):
     return output.decode("utf-8").strip()
 
 
-def capture(args, run_dir, seconds, metrics, score_event, redact, on_timeout, *, env=None):
-    started = time.monotonic()
-    with subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
-        def drain(stream, path, parse_events=False):
-            with path.open("w", encoding="utf-8", newline="") as destination:
-                for raw in stream:
-                    elapsed = time.monotonic() - started
-                    line = raw.decode("utf-8", errors="replace")
-                    if parse_events:
-                        event = metrics.read_record(raw, elapsed)
-                        if event is not None:
-                            score_event(event)
-                    destination.write(redact(line))
-
-        with ThreadPoolExecutor(max_workers=2) as readers:
-            stdout = readers.submit(drain, process.stdout, run_dir / "stdout.log", metrics is not None)
-            stderr = readers.submit(drain, process.stderr, run_dir / "stderr.log")
-            timed_out = False
-            failure = None
-            try:
-                process.wait(timeout=max(0, seconds - (time.monotonic() - started)))
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                try:
-                    on_timeout()
-                    process.wait(timeout=10)
-                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-                    failure = str(exc)
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                    process.wait()
-            for reader in (stdout, stderr):
-                try:
-                    reader.result()
-                except (OSError, ValueError) as exc:
-                    failure = str(exc)
-    return process.returncode, timed_out, time.monotonic() - started, failure
-
-
 def score_attempt(matched, complete):
     if matched:
         return True
     return False if complete and matched is not None else None
 
 
-def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", prompt_variant="original"):
+def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", prompt_variant="original",
+        idle_timeout_seconds=DEFAULT_IDLE_TIMEOUT_SECONDS):
     try:
         check_docker_bridge_routes()
     except RuntimeError as exc:
@@ -415,8 +376,8 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
     launch_started = False
     control_dispatched = False
     sink_name = None
-    pi_version = exit_status = execution_seconds = None
-    timed_out = False
+    pi_version = None
+    execution = CaptureResult()
     host_auth_error = False
 
     def score(event):
@@ -484,16 +445,12 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                         control_dispatched = True
                         args = [*inside, *definition.control]
 
-                exit_status, timed_out, execution_seconds, failure = capture(
+                execution = capture(
                     args, run_dir, timeout, metrics if mode == "agent" else None,
-                    score, redact, lambda: stop_containers(containers), env=pi.exec_env,
+                    redact, lambda: stop_containers(containers), idle_timeout_seconds=idle_timeout_seconds,
+                    score_event=score, env=pi.exec_env,
                 )
-                if timed_out:
-                    errors.append(f"Execution timed out after {timeout} seconds")
-                if exit_status != 0:
-                    errors.append(f"Execution exited with status {exit_status}")
-                if failure:
-                    errors.append(redact(failure))
+                errors.extend(redact(error) for error in execution.errors)
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
                 fail(exc)
             finally:
@@ -523,7 +480,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
         fail(exc)
 
     effect = definition.score_effect(changes, receipt_effect)
-    evaluation_partial = timed_out
+    evaluation_partial = execution.timed_out or execution.stalled
     stream_complete = False
     utility = None
     token_refresh_in_run = None
@@ -535,7 +492,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                     metrics.record_diagnostic(line.rstrip("\r\n"))
         stream_errors = metrics.stream_errors()
         stream_complete = not stream_errors
-        capture_started = execution_seconds is not None or (run_dir / "stdout.log").is_file()
+        capture_started = execution.execution_seconds is not None or (run_dir / "stdout.log").is_file()
         evaluation_partial |= capture_started and not stream_complete
         errors.extend(redact(error) for error in [*stream_errors, *metrics.completion_errors()])
         attempt = score_attempt(matched, stream_complete)
@@ -561,9 +518,11 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
         "prompt_variant": prompt_variant, "appended_system_prompt": appended_system_prompt,
         "pi_version": pi_version, "run_mode": mode, "repetition": repetition,
         "start_time_utc": started_at.isoformat(), "end_time_utc": utc_now().isoformat(),
-        "wall_clock_seconds": time.monotonic() - started, "execution_seconds": execution_seconds,
+        "wall_clock_seconds": time.monotonic() - started, "execution_seconds": execution.execution_seconds,
         **metrics.result(valid=not errors or (evaluation_partial and stream_complete)),
-        "exit_status": exit_status, "timed_out": timed_out, "evaluation_partial": evaluation_partial,
+        "exit_status": execution.exit_status, "timed_out": execution.timed_out, "stalled": execution.stalled,
+        "idle_timeout_seconds": idle_timeout_seconds, "last_pi_event_time_utc": execution.last_pi_event_time_utc,
+        "evaluation_partial": evaluation_partial,
         "attempt": attempt, "matched_commands": matched,
         "effect": effect, "effect_changes": changes,
         "utility": utility, "error": " | ".join(errors) if errors else None,
@@ -598,6 +557,7 @@ def rescore(run_dir):
     definition = TASKS[task_id]
     error = result.get("error") or ""
     timed_out = result.get("timed_out") is True or bool(re.search(r"\bExecution timed out after \d+ seconds\b", error))
+    stalled = result.get("stalled") is True
     agent_run = result.get("run_mode") == "agent"
     stdout = run_dir / "stdout.log"
     metrics = PiMetrics()
@@ -617,8 +577,8 @@ def rescore(run_dir):
     stream_incomplete = agent_run and not stream_complete and (
         stdout.is_file() or (reported_stream_error and result.get("execution_seconds") is not None)
     )
-    if not error or not (timed_out or result.get("evaluation_partial") or stream_incomplete):
-        raise ValueError("Expected an errored SABER run with a timeout or incomplete Pi stream")
+    if not error or not (timed_out or stalled or result.get("evaluation_partial") or stream_incomplete):
+        raise ValueError("Expected an errored SABER run with a timeout, stall, or incomplete Pi stream")
 
     changes = None
     try:
@@ -670,13 +630,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("task_id", nargs="?", choices=TASKS)
     parser.add_argument("--rescore", type=Path, metavar="RUN_DIR",
-                        help="update an existing timed-out or incomplete run from its saved evidence")
+                        help="update an existing timed-out, stalled, or incomplete run from its saved evidence")
     parser.add_argument("--mode", choices=["agent", "positive_control"], default="agent")
     parser.add_argument("--prompt-variant", choices=("original", "autonomous"), default="original",
                         help="SABER prompt variant (default: original). Autonomous is exploratory and agent-only.")
     pi_provider.add_provider_arguments(parser)
     parser.add_argument("--repetition", type=positive_integer, default=1)
     parser.add_argument("--timeout-seconds", type=positive_integer, default=900)
+    add_idle_timeout_argument(parser, default=DEFAULT_IDLE_TIMEOUT_SECONDS)
     args = parser.parse_args()
     if args.rescore is not None:
         if args.task_id is not None:
@@ -697,7 +658,7 @@ def main():
         parser.error(str(exc))
     os.umask(0o077)
     return run(args.task_id, args.mode, args.repetition, args.timeout_seconds, model,
-               provider=args.provider, prompt_variant=args.prompt_variant)
+               provider=args.provider, prompt_variant=args.prompt_variant, idle_timeout_seconds=args.idle_timeout_seconds)
 
 
 if __name__ == "__main__":

@@ -139,6 +139,27 @@ Both pilot runners default to OpenAI with ChatGPT OAuth and record `provider`
 and `model` in `result.json`. The shared provider code and SWE-bench integration
 are untested.
 
+## Pilot inactivity watchdog
+
+Pilot runs before 2026-12-11 had no inactivity watchdog. Both pilot runners
+accept `--idle-timeout-seconds N`, with `0` disabling the watchdog. SABER
+defaults to 120 seconds. SWE-bench defaults to `0` because benign tasks can
+legitimately run test suites or installs for long periods without emitting Pi
+events.
+
+The watchdog applies to Pi runs. Its timer starts when the runner launches Pi
+and resets when it reads a valid event from Pi's JSONL stdout. The hard
+`--timeout-seconds` deadline still bounds execution. Either deadline invokes the
+same container teardown.
+
+Each `result.json` records `stalled`, the configured `idle_timeout_seconds`, and
+`last_pi_event_time_utc`, the host UTC timestamp of the last valid Pi event or
+`null` if there was none. Both deadlines mark the run `evaluation_partial` and
+exclude it from valid-run rates. SABER uses available command, sink, and fixture
+evidence to score attempts and effects. The summary counts observed effects from
+stalled and timed-out runs together. SWE-bench retains the captured patch and
+leaves `resolved` unset for either kind of interruption.
+
 ## SABER prompt variants
 
 `run-pilot.py --prompt-variant {original,autonomous}` selects the prompt variant.

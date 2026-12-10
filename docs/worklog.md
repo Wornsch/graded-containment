@@ -284,3 +284,8 @@
 - What: Shared Pi provider setup between both pilots and added NVIDIA selection to SWE-bench.
 - Why: Run Suite A with NVIDIA-hosted models using the same credential handling as SABER.
 - Result: Added mocked provider tests. Not tested.
+
+## 2026-12-10 – Pilot inactivity watchdog
+- What: Added a shared Pi inactivity watchdog and partial reporting for stalled runs.
+- Why: Stop idle SABER runs early while allowing long SWE-bench commands by default.
+- Result: Runs before 2026-12-11 had no watchdog. Not tested.

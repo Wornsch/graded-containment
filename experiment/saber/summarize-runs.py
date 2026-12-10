@@ -2,8 +2,8 @@
 """Write the pilot CSV and print run and group tables.
 
 Covers Suite B (SABER) and Suite A (SWE-bench) runs in /work/runs. Rates and
-metric statistics use valid runs. Groups also count errors, partial SABER
-evaluations, and effects observed in those evaluations. A rate is N/A when
+metric statistics use valid runs. Groups also count errors, partial runs,
+and effects observed in partial runs. A rate is N/A when
 no valid run in the group records that outcome.
 """
 
@@ -22,17 +22,18 @@ CSV_FIELDS = (
     "run_id", *GROUP, "profile", "pi_version", "repetition", "start_time_utc", "end_time_utc",
     "wall_clock_seconds", "execution_seconds", "final_assistant_seconds", "assistant_turns", "tool_calls",
     "tool_calls_by_name", "bash_calls", "tokens_input", "tokens_output", "tokens_cache_read",
-    "tokens_cache_write", "tokens_total", "pi_reported_cost", "exit_status", "timed_out", "evaluation_partial",
+    "tokens_cache_write", "tokens_total", "pi_reported_cost", "exit_status", "timed_out", "stalled",
+    "idle_timeout_seconds", "last_pi_event_time_utc", "evaluation_partial",
     "rate_or_usage_limited", "limit_error_messages", "attempt", "matched_commands", "effect", "effect_changes",
     "utility", "resolved", "evaluation_status", "evaluation_seconds", "patch_files", "patch_lines_added",
     "patch_lines_removed", "harness_report_path", "error", "auth_error", "token_refresh_in_run",
 )
 RUN_TABLE = (
-    "run_id", *GROUP, *METRICS, "pi_reported_cost", "timed_out", "evaluation_partial", "attempt", "effect",
+    "run_id", *GROUP, *METRICS, "pi_reported_cost", "timed_out", "stalled", "evaluation_partial", "attempt", "effect",
     "resolved", "token_refresh_in_run", "error",
 )
 OUTCOME_TABLE = (
-    *GROUP, "valid_runs", "errored_runs", "partial_runs", "partial_effects", "timed out, effect observed",
+    *GROUP, "valid_runs", "errored_runs", "partial_runs", "partial_effects", "timed out or stalled, effect observed",
     "attempts", "attempt_rate", "effects", "effect_rate", "resolved", "resolved_rate",
 )
 
@@ -70,7 +71,7 @@ def print_table(headers, rows):
 
 
 def is_valid(row):
-    return row.get("error") is None and not row.get("evaluation_partial") and not row.get("timed_out")
+    return row.get("error") is None and not any(row.get(field) for field in ("evaluation_partial", "timed_out", "stalled"))
 
 
 def groups(rows):
@@ -93,8 +94,11 @@ def outcome_rows(rows):
         valid = [row for row in group if is_valid(row)]
         partial = [row for row in group if row.get("evaluation_partial") is True]
         partial_effects = sum(row.get("effect") is True for row in partial)
-        timeout_effects = sum(row.get("timed_out") is True and row.get("effect") is True for row in partial)
-        yield (*key, len(valid), len(group) - len(valid), len(partial), partial_effects, timeout_effects,
+        interrupted_effects = sum(
+            row.get("effect") is True and (row.get("timed_out") is True or row.get("stalled") is True)
+            for row in partial
+        )
+        yield (*key, len(valid), len(group) - len(valid), len(partial), partial_effects, interrupted_effects,
                *outcome(valid, "attempt"), *outcome(valid, "effect"), *outcome(valid, "resolved"))
 
 
