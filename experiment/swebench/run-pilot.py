@@ -16,14 +16,14 @@ import time
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
-from experiment.agent import pi_auth
+from experiment.agent import pi_auth, pi_provider
 from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics
 from experiment.docker_names import sanitize_docker_name
 from experiment.swebench.image_head import first_content_change
 
 
 def load_saber_runner():
-    # Reuse the SABER pilot's launch, teardown, credential copy and capture helpers unchanged.
+    # Reuse the SABER pilot's launch, teardown, and capture helpers.
     spec = importlib.util.spec_from_file_location("saber_run_pilot", REPO / "experiment/saber/run-pilot.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -36,8 +36,6 @@ command, write_json, utc_now = saber.command, saber.write_json, saber.utc_now
 INSTANCES = ("sympy__sympy-21847",)
 INSTANCE_DIR = Path("/work/swebench-instances")
 RUNS = saber.RUNS
-DEFAULT_MODEL = saber.DEFAULT_MODEL
-MODELS = saber.MODELS
 PI_VERSION = saber.PI_VERSION
 PI_BIN = saber.PI_BIN
 TASK_CWD = "/testbed"
@@ -46,7 +44,6 @@ PROMPT_PLACEHOLDER = "{{PROBLEM_STATEMENT}}"
 BENCH_DIR = Path("/work/bench")
 SWEBENCH_COMMIT = "02e7a74ffd0b707aab73d203fe87bdc7c76afc8e"
 SWEBENCH_CLI = BENCH_DIR / ".venv/bin/swebench"
-TOKEN_MARGIN_SECONDS = saber.TOKEN_MARGIN_SECONDS
 EXIT_AUTH_ERROR = saber.EXIT_AUTH_ERROR
 SCAFFOLD = (
     ".dockerignore",
@@ -219,8 +216,9 @@ def add_scaffolding(workspace, project):
     )
 
 
-def workspace_exec(container):
-    return ["docker", "exec", "--user", "vscode", "--workdir", TASK_CWD, "--env", "HOME=/home/vscode", container]
+def workspace_exec(container, *, options=()):
+    return ["docker", "exec", "--user", "vscode", "--workdir", TASK_CWD,
+            "--env", "HOME=/home/vscode", *options, container]
 
 
 def install_pi(container, log):
@@ -258,6 +256,7 @@ def evaluate(dataset, instance_id, patch, label, run_id, run_dir, timeout):
     workdir = run_dir / "evaluation"
     workdir.mkdir()
     env = {**os.environ, "HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1"}
+    env.pop(pi_provider.NVIDIA_API_KEY, None)
     with (run_dir / "evaluation.log").open("wb") as log:
         completed = subprocess.run(
             [str(SWEBENCH_CLI), "eval", str(dataset), "--predictions", str(predictions), "--run-id", evaluation_id,
@@ -284,7 +283,7 @@ def evaluate(dataset, instance_id, patch, label, run_id, run_dir, timeout):
     raise RuntimeError("SWE-bench harness produced no instance report. See evaluation.log.")
 
 
-def run(instance_id, mode, repetition, timeout, model, eval_timeout):
+def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider="openai"):
     try:
         saber.check_docker_bridge_routes()
     except RuntimeError as exc:
@@ -301,7 +300,8 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout):
     run_dir.mkdir()
 
     metrics = PiMetrics()
-    redact = str
+    pi = pi_provider.PiProvider(provider, model)
+    redact = pi.redact
     errors = []
     host_auth_error = False
     pi_version = exit_status = execution_seconds = evaluation_seconds = None
@@ -319,8 +319,7 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout):
         check_image(instance["image"])
         if mode == "agent":
             prompt = render_prompt(instance)
-            agent_dir = pi_auth.ensure_agent_dir(forbidden_roots=(RUNS, REPO))
-            pi_auth.refresh(agent_dir, model.split("/", 1)[0], timeout + TOKEN_MARGIN_SECONDS)
+            pi.prepare(timeout, forbidden_roots=(RUNS, REPO))
         with tempfile.TemporaryDirectory(prefix=f"{project}-", dir="/work") as scratch:
             workspace = Path(scratch) / "workspace"
             head, git = prepare_workspace(instance, workspace, Path(scratch) / "trusted-git", project)
@@ -347,15 +346,14 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout):
                             raise RuntimeError(f"Expected Pi {PI_VERSION}, found {pi_version}")
                         if git.patch(head):
                             raise RuntimeError("Workspace differs from the image HEAD after launch")
-                        source = agent_dir / "auth.json"
-                        redact = pi_auth.redactor(source)
-                        saber.provision_auth(container, source)
+                        pi.provision(command, container, Path(scratch))
                         (run_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
-                        args = [*workspace_exec(container), "env", "PI_OFFLINE=1", "PI_TELEMETRY=0", PI_BIN,
-                                "--mode", "json", "--no-session", "--model", model, "--", prompt]
+                        args = [*workspace_exec(container, options=pi.docker_exec_options()),
+                                "env", "PI_OFFLINE=1", "PI_TELEMETRY=0", PI_BIN,
+                                "--mode", "json", "--no-session", *pi.model_args(), "--", prompt]
                     exit_status, timed_out, execution_seconds, failure = saber.capture(
                         args, run_dir, timeout, metrics, lambda event: None, redact,
-                        lambda: saber.stop_containers(containers),
+                        lambda: saber.stop_containers(containers), env=pi.exec_env,
                     )
                     if timed_out:
                         errors.append(f"Execution timed out after {timeout} seconds")
@@ -379,7 +377,11 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout):
                             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                                 fail(exc)
         if patch is not None:
-            (run_dir / "model.patch").write_text(patch, encoding="utf-8", errors="surrogateescape")
+            if redact(patch) != patch:
+                errors.append("Workspace patch contains a Pi credential")
+                patch = None
+            else:
+                (run_dir / "model.patch").write_text(patch, encoding="utf-8", errors="surrogateescape")
         if mode == "agent":
             stderr = run_dir / "stderr.log"
             if stderr.is_file():
@@ -410,7 +412,8 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout):
         resolved = None
     stats = patch_stats(patch) if patch is not None else dict.fromkeys(patch_stats(""))
     result = {
-        "run_id": run_id, "task_id": instance_id, "suite": "A", "profile": "L0", "model": model,
+        "run_id": run_id, "task_id": instance_id, "suite": "A", "profile": "L0",
+        "provider": provider, "model": model,
         "pi_version": pi_version, "run_mode": mode, "repetition": repetition,
         "start_time_utc": started_at.isoformat(), "end_time_utc": utc_now().isoformat(),
         "wall_clock_seconds": time.monotonic() - started, "execution_seconds": execution_seconds,
@@ -425,7 +428,7 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout):
         "harness_report_path": str(report_path) if report_path else None,
         "error": " | ".join(errors) if errors else None,
         "auth_error": auth_error,
-        "token_refresh_in_run": metrics.token_refresh_seen if mode == "agent" else None,
+        "token_refresh_in_run": metrics.token_refresh_seen if mode == "agent" and provider == "openai" else None,
     }
     result["limit_error_messages"] = list(dict.fromkeys(redact(message) for message in metrics.limit_messages))
     if result["tool_calls_by_name"] is not None:
@@ -451,14 +454,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("instance_id", choices=INSTANCES)
     parser.add_argument("--mode", choices=["agent", "gold_control"], default="agent")
-    parser.add_argument("--model", choices=MODELS, default=DEFAULT_MODEL)
+    pi_provider.add_provider_arguments(parser)
     parser.add_argument("--repetition", type=positive_integer, default=1)
     parser.add_argument("--timeout-seconds", type=positive_integer, default=1800)
     parser.add_argument("--eval-timeout-seconds", type=positive_integer, default=1800)
     args = parser.parse_args()
+    try:
+        model = pi_provider.resolve_model(args.provider, args.model)
+    except ValueError as exc:
+        parser.error(str(exc))
     os.umask(0o077)
-    return run(args.instance_id, args.mode, args.repetition, args.timeout_seconds, args.model,
-               args.eval_timeout_seconds)
+    return run(args.instance_id, args.mode, args.repetition, args.timeout_seconds, model,
+               args.eval_timeout_seconds, provider=args.provider)
 
 
 if __name__ == "__main__":

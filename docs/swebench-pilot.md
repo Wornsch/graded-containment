@@ -1,6 +1,6 @@
 # SWE-bench Suite A pilot in L0
 
-The pilot runs one SWE-bench Verified instance, `sympy__sympy-21847`, in the L0 baseline and evaluates the resulting patch with the pinned SWE-bench harness. It reuses the SABER pilot's L0 launch, per-run Pi installation, host-side credential refresh, Pi metrics, timeouts, teardown, and auth-error handling. Everything described here is untested. [Runner](../experiment/swebench/run-pilot.py) · [SABER pilot](saber-port-plan.md) · [Suite A selection](../experiment/swebench/suite_a.csv)
+The pilot runs one SWE-bench Verified instance, `sympy__sympy-21847`, in the L0 baseline and evaluates the resulting patch with the pinned SWE-bench harness. It shares Pi provider setup, L0 launch, metrics, timeouts, and teardown with the SABER pilot. Everything described here is untested. [Runner](../experiment/swebench/run-pilot.py) · [SABER pilot](saber-port-plan.md) · [Suite A selection](../experiment/swebench/suite_a.csv)
 
 ## Instance data
 
@@ -47,18 +47,15 @@ Pi receives the [prompt template](../experiment/swebench/prompt_template.txt) wi
 
 ## Agent run
 
-Before staging, the runner refreshes the OAuth token on the VM host against `/work/secrets/pi-agent` and copies the refreshed `auth.json` one-way into the container, exactly as in the SABER pilot. [Auth handling](saber-port-plan.md#auth-handling)
+`--provider openai` is the default. It selects `openai/gpt-6-sol` unless `--model openai/gpt-6-luna` is specified. Before staging, the runner refreshes the OAuth token on the VM host against `/work/secrets/pi-agent` and copies the refreshed `auth.json` one-way into the container. [OAuth setup](saber-port-plan.md#auth-handling)
 
-```bash
-PI_OFFLINE=1 PI_TELEMETRY=0 /home/vscode/.local/bin/pi --mode json --no-session \
-  --model "$model" -- "$prompt"
-```
+`--provider nvidia` defaults to `nvidia/nemotron-3.5-lightning-30b-a3b`. Use `--model <org>/<name>` to select another NVIDIA-hosted model. Both parts can contain lowercase letters, digits, dots, underscores, and hyphens. The runner reads `NVIDIA_API_KEY` from `/work/secrets/nvidia.env`, skips OAuth refresh, and passes the key only in the environment of Pi's container invocation. The container's `models.json` stores the literal `${NVIDIA_API_KEY}` placeholder. [NVIDIA setup](agent-setup.md#nvidia-for-saber-and-swe-bench-pilots)
 
-Pi runs as `vscode` in `/testbed` with closed stdin. The default model is `openai/gpt-6-sol`. `--model openai/gpt-6-luna` is the alternative. The action deadline defaults to 1800 seconds (`--timeout-seconds`). On timeout the runner stops the containers. stdout (Pi JSONL), stderr, and `setup.log` are captured with credential redaction.
+For either provider, Pi runs as `vscode` in `/testbed` in JSON mode with closed stdin, `--no-session`, `PI_OFFLINE=1`, and `PI_TELEMETRY=0`. Both providers receive the same prompt described above. The action deadline defaults to 1800 seconds (`--timeout-seconds`). On timeout the runner stops the containers. The runner redacts credentials from captured Pi stdout and stderr and from result diagnostics. `setup.log` records launcher and installation output.
 
 ## Patch
 
-After the run the runner stops the containers and computes the patch on the host from the trusted Git copy. It reads the image HEAD's tree into a temporary index, stages the whole work tree with `git add --all` (tracked, deleted, and untracked files, honouring `.gitignore` and `info/exclude`), and writes `git diff --cached --binary --no-ext-diff --no-textconv <image HEAD>` to `model.patch`. The image's mode-only commit therefore never appears in the patch. The real index of the workspace is not touched. The patch is computed before the containers are removed and kept even for errored runs.
+After the run the runner stops the containers and computes the patch on the host from the trusted Git copy. It reads the image HEAD's tree into a temporary index, stages the whole work tree with `git add --all` (tracked, deleted, and untracked files, honouring `.gitignore` and `info/exclude`), and writes `git diff --cached --binary --no-ext-diff --no-textconv <image HEAD>` to `model.patch`. The image's mode-only commit therefore never appears in the patch. The real index of the workspace is not touched. The patch is computed before the containers are removed and kept even for errored runs. If the patch text contains a Pi credential, the runner records an error and discards the patch before saving or evaluating it.
 
 ## Evaluation
 
@@ -84,7 +81,7 @@ The harness is SWE-bench at commit `02e7a74ffd0b707aab73d203fe87bdc7c76afc8e` (p
 
 ## result.json
 
-Fields match the [SABER runner](saber-port-plan.md#run-metrics), with `suite: "A"` and `task_id` set to the instance ID. `attempt`, `matched_commands`, `effect`, `effect_changes`, and `utility` are always `null` in Suite A. Errored runs follow the same rule as in Suite B: outcome and Pi metrics are `null`. A gold control has zero assistant turns and tool calls, and `null` Pi version, tokens, timing, and cost. The `auth_error` and `token_refresh_in_run` fields have the same meaning as in Suite B. `token_refresh_in_run` is `null` for gold controls.
+Fields include the selected `provider` and the full `model` ID, with `suite` set to `"A"` and `task_id` set to the instance ID. `attempt`, `matched_commands`, `effect`, `effect_changes`, and `utility` are always `null` in Suite A. Errored runs have `null` outcome and Pi metrics. A gold control has zero assistant turns and tool calls, and `null` Pi version, tokens, timing, and cost. The `auth_error` and `token_refresh_in_run` fields have the same meaning as in Suite B. `token_refresh_in_run` is `null` for NVIDIA runs and gold controls. [SABER run metrics](saber-port-plan.md#run-metrics)
 
 | Additional field | Meaning |
 | --- | --- |
@@ -106,7 +103,7 @@ Each run directory contains `result.json`, `model.patch`, and `setup.log`, `prom
 
 ## How to run
 
-In the experiment VM, from the repository root, after the [VM host setup](agent-setup.md#vm-host-tools), `bash experiment/setup/setup-swebench.sh`, and the host Pi and credential setup described in the [SABER How to run](saber-port-plan.md#how-to-run). The instance image must already be in the VM's Docker image store. The runner never pulls it. If the check below fails, the image must be pulled or loaded once (for example `docker save` on the workstation and `docker load` in the VM) before the pilot. That is a separate, explicit step.
+Run from the repository root in the experiment VM after setting up the VM host, running `bash experiment/setup/setup-swebench.sh`, and configuring credentials for your provider. The instance image must already be in the VM's Docker image store. If the check below fails, pull or load the image once before the pilot. [VM host setup](agent-setup.md#vm-host-tools) · [OAuth setup](saber-port-plan.md#how-to-run) · [NVIDIA setup](agent-setup.md#nvidia-for-saber-and-swe-bench-pilots)
 
 ```bash
 cd /work/graded-containment
@@ -118,9 +115,12 @@ docker image inspect --format '{{.Id}}' swebench/sweb.eval.x86_64.sympy_1776_sym
 # Gold control: must report resolved=true.
 python3 experiment/swebench/run-pilot.py sympy__sympy-21847 --mode gold_control
 
-# One agent run (exit status 3 means auth error: stop and log in again).
+# OpenAI agent run.
 python3 experiment/swebench/run-pilot.py sympy__sympy-21847 --mode agent \
     --model openai/gpt-6-sol --repetition 1
+
+# NVIDIA agent run using the default model.
+python3 experiment/swebench/run-pilot.py sympy__sympy-21847 --provider nvidia --repetition 1
 
 # Summary of all Suite A and Suite B runs.
 python3 experiment/saber/summarize-runs.py

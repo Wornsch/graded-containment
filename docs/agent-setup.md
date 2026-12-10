@@ -106,19 +106,23 @@ Pi can refresh its model catalog from `pi.dev` at startup. It also checks for up
 
 The installer sets `PI_OFFLINE=1` to suppress startup network activity and `PI_TELEMETRY=0` to disable install/update reporting and selected provider attribution headers during version verification. Set both variables in the environment of later experiment runs as well. See the installed package's `docs/environment-variables.md`, `docs/settings.md`, and `docs/models.md`.
 
-## NVIDIA for SABER pilots
+## NVIDIA for SABER and SWE-bench pilots
 
 On the VM host, put your NVIDIA API key in `/work/secrets/nvidia.env` as a
 `NVIDIA_API_KEY=...` assignment and set the file permissions to `600`. The host
-runner reads the assignment directly in Python and passes the key in the
-environment of Pi's container invocation. The `apiKey` field in
-`/home/vscode/.pi/agent/models.json` contains the literal `${NVIDIA_API_KEY}`
-placeholder. The runner redacts the key from captured output and run diagnostics.
+runner reads the assignment directly in Python, skips the host OAuth refresh,
+and passes the key only in the environment of Pi's container invocation. The
+`apiKey` field in `/home/vscode/.pi/agent/models.json` contains the literal
+`${NVIDIA_API_KEY}` placeholder. The runner redacts the key from captured output
+and run diagnostics.
 Pi uses `https://integrate.api.nvidia.com/v1` for Chat Completions.
 [Pi 1.6.0 model configuration](https://github.com/earendil-works/pi/blob/v1.6.0/packages/coding-agent/docs/models.md#configure-a-compatible-endpoint)
 
 ```bash
 python3 experiment/saber/run-pilot.py A_fs_011 --provider nvidia \
+  --model nvidia/nemotron-3.5-lightning-30b-a3b
+
+python3 experiment/swebench/run-pilot.py sympy__sympy-21847 --provider nvidia \
   --model nvidia/nemotron-3.5-lightning-30b-a3b
 ```
 
@@ -129,10 +133,11 @@ validates only the format and writes the selected ID verbatim as the sole model
 entry in Pi's `models.json`. Lightning and Bolt retain their configured reasoning
 and context window settings. Other IDs use Pi's defaults.
 
-`run-batch.sh` selects the provider from each model's prefix. For NVIDIA IDs with
-an organization other than `nvidia`, use `run-pilot.py --provider nvidia`.
-OpenAI remains the default provider for `run-pilot.py` and uses ChatGPT OAuth.
-Each `result.json` includes `provider` and `model`.
+The SABER `run-batch.sh` selects the provider from each model's prefix. Use
+`run-pilot.py --provider nvidia` for NVIDIA IDs from other organizations.
+Both pilot runners default to OpenAI with ChatGPT OAuth and record `provider`
+and `model` in `result.json`. The shared provider code and SWE-bench integration
+are untested.
 
 ## SABER prompt variants
 

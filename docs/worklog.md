@@ -279,3 +279,8 @@
 - What: Updated the README with the pilot setup, experiment scope and roadmap.
 - Why: Reflect the current repository and link to detailed progress.
 - Result: Checked pilot milestones against repository files and earlier entries. Runtime not tested.
+
+## 2026-12-10 – NVIDIA support in the SWE-bench pilot
+- What: Shared Pi provider setup between both pilots and added NVIDIA selection to SWE-bench.
+- Why: Run Suite A with NVIDIA-hosted models using the same credential handling as SABER.
+- Result: Added mocked provider tests. Not tested.
