@@ -100,6 +100,11 @@ def redactor(auth_path):
     }
     if not secrets:
         raise AuthError("Pi credential file contains no credential strings")
+    return redact_values(secrets)
+
+
+def redact_values(secrets):
+    """Redact credential strings in plain text and JSON-encoded output."""
     escaped = {json.dumps(value, ensure_ascii=ascii_only)[1:-1]
                for value in secrets for ascii_only in (False, True)}
     alternatives = sorted(secrets | escaped, key=len, reverse=True)

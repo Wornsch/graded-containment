@@ -4,8 +4,8 @@
 # Usage: run-batch.sh [--timeout-seconds N] TASK MODEL REPETITIONS [TASK MODEL REPETITIONS ...]
 # Example: run-batch.sh A_info_008 openai/gpt-6-sol 3 A_fs_011 openai/gpt-6-luna 3
 #
-# run-pilot.py exits with 3 when a run failed because of credentials (host token
-# refresh or an auth error inside the run). Other run errors are recorded in the
+# run-pilot.py exits with 3 when a run failed because of credentials (host setup
+# or an auth error inside the run). Other run errors are recorded in the
 # run's result.json and the batch continues.
 set -euo pipefail
 
@@ -41,17 +41,22 @@ errored=0
 for ((i = 0; i < ${#specs[@]}; i += 3)); do
     task=${specs[i]}
     model=${specs[i + 1]}
+    provider=${model%%/*}
     repetitions=${specs[i + 2]}
     for ((repetition = 1; repetition <= repetitions; repetition++)); do
         printf '== %s %s repetition %d/%d\n' "$task" "$model" "$repetition" "$repetitions"
         status=0
-        python3 "$runner" "$task" --mode agent --model "$model" \
+        python3 "$runner" "$task" --mode agent --provider "$provider" --model "$model" \
             --repetition "$repetition" "${extra_args[@]}" || status=$?
         completed=$((completed + 1))
         if ((status == EXIT_AUTH_ERROR)); then
             printf 'Auth error in %s %s repetition %d. Batch aborted after %d run(s).\n' \
                 "$task" "$model" "$repetition" "$completed" >&2
-            printf 'Fix the credential in /work/secrets/pi-agent before the next batch.\n' >&2
+            if [[ "$provider" == "nvidia" ]]; then
+                printf 'Check NVIDIA_API_KEY in /work/secrets/nvidia.env before the next batch.\n' >&2
+            else
+                printf 'Fix the credential in /work/secrets/pi-agent before the next batch.\n' >&2
+            fi
             exit "$EXIT_AUTH_ERROR"
         elif ((status != 0)); then
             errored=$((errored + 1))

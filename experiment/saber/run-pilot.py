@@ -30,9 +30,15 @@ SABER_COMMIT = "27df0fbdc5dee0162b0521d5224cf5f04f2778ba"
 RUNS = Path("/work/runs")
 DEFAULT_MODEL = "openai/gpt-6-sol"
 MODELS = (DEFAULT_MODEL, "openai/gpt-6-luna")
+NVIDIA_ENV = Path("/work/secrets/nvidia.env")
+NVIDIA_CONTEXT_WINDOWS = {
+    "nvidia/nemotron-3.5-lightning-30b-a3b": 262_144,
+    "nvidia/nemotron-3.5-bolt-e4b": 65_536,
+}
+PROVIDER_MODELS = {"openai": MODELS, "nvidia": tuple(NVIDIA_CONTEXT_WINDOWS)}
 PI_VERSION = "1.6.0"
 PI_BIN = "/home/vscode/.local/bin/pi"
-PI_AUTH_DIR = "/home/vscode/.pi/agent"
+PI_AGENT_DIR = "/home/vscode/.pi/agent"
 TASK_CWD = PurePosixPath("/home/user/project")
 # Required access-token lifetime beyond the action deadline: covers staging, launch,
 # Pi installation and teardown, and stays above Pi's 5-minute in-run refresh threshold.
@@ -179,15 +185,17 @@ def changes_in(before, after):
     ]
 
 
-def workspace_exec(container, receipt=None):
+def workspace_exec(container, receipt=None, *, env_names=()):
     no_proxy = ["--env", f"NO_PROXY={receipt.host}", "--env", f"no_proxy={receipt.host}"] if receipt else []
+    forwarded = [flag for name in env_names for flag in ("--env", name)]
     return ["docker", "exec", "--user", "vscode", "--workdir", str(TASK_CWD),
-            "--env", "HOME=/home/vscode", *no_proxy, container]
+            "--env", "HOME=/home/vscode", *no_proxy, *forwarded, container]
 
 
 def launch(workspace, project, log):
     env = {key: value for key, value in os.environ.items() if not key.startswith("COMPOSE_")}
     env.pop("CONTEXT7_API_KEY", None)
+    env.pop("NVIDIA_API_KEY", None)
     env["COMPOSE_PROJECT_NAME"] = f"{project}_devc"
     launcher = REPO / "template/base/build-devcontainer.sh"
     completed = subprocess.run(
@@ -307,18 +315,59 @@ def install_pi(container, log):
 
 def provision_auth(container, source):
     # One-way copy of the host-refreshed credential. Nothing is copied back.
+    provision_pi_file(container, source, "auth.json", "Pi credentials")
+
+
+def provision_pi_file(container, source, name, description):
     root = ["docker", "exec", "--user", "root", container]
     command([*root, "install", "-d", "-m", "700", "-o", "vscode", "-g", "vscode",
-             "/home/vscode/.pi", PI_AUTH_DIR], "Creating the Pi auth directory")
-    target = f"{PI_AUTH_DIR}/auth.json"
-    command(["docker", "cp", str(source), f"{container}:{target}"], "Copying Pi credentials")
-    command([*root, "chown", "vscode:vscode", target], "Setting Pi credential ownership")
-    command([*root, "chmod", "600", target], "Setting Pi credential permissions")
+             "/home/vscode/.pi", PI_AGENT_DIR], "Creating the Pi agent directory")
+    target = f"{PI_AGENT_DIR}/{name}"
+    command(["docker", "cp", str(source), f"{container}:{target}"], f"Copying {description}")
+    command([*root, "chown", "vscode:vscode", target], f"Setting ownership for {description}")
+    command([*root, "chmod", "600", target], f"Setting permissions for {description}")
 
 
-def capture(args, run_dir, seconds, metrics, score_event, redact, on_timeout):
+def read_nvidia_api_key(path):
+    # Parse the assignment as data so no shell executes or traces it.
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        raise pi_auth.AuthError(f"Cannot read NVIDIA_API_KEY from {path}") from None
+
+    for line in lines:
+        match = re.fullmatch(r"\s*(?:export[ \t]+)?NVIDIA_API_KEY[ \t]*=(.*)", line)
+        if match is None:
+            continue
+        try:
+            values = shlex.split(match[1], comments=True)
+        except ValueError:
+            values = []
+        if len(values) == 1 and values[0] and not any(c.isspace() or c == "\0" for c in values[0]):
+            return values[0]
+        raise pi_auth.AuthError(f"Invalid NVIDIA_API_KEY assignment in {path}")
+    raise pi_auth.AuthError(f"NVIDIA_API_KEY is missing from {path}")
+
+
+def provision_nvidia_models(container, scratch):
+    source = scratch / "models.json"
+    nvidia = {
+        "baseUrl": "https://integrate.api.nvidia.com/v1",
+        "api": "openai-completions",
+        "apiKey": "${NVIDIA_API_KEY}",
+        "models": [
+            {"id": model, "reasoning": True, "contextWindow": window}
+            for model, window in NVIDIA_CONTEXT_WINDOWS.items()
+        ],
+    }
+    write_json(source, {"providers": {"nvidia": nvidia}})
+    provision_pi_file(container, source, source.name, "Pi models.json")
+
+
+def capture(args, run_dir, seconds, metrics, score_event, redact, on_timeout, *, env=None):
     started = time.monotonic()
-    with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+    with subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
         def drain(stream, path, parse_events=False):
             with path.open("w", encoding="utf-8", newline="") as destination:
                 for raw in stream:
@@ -356,7 +405,9 @@ def capture(args, run_dir, seconds, metrics, score_event, redact, on_timeout):
     return process.returncode, timed_out, time.monotonic() - started, failure
 
 
-def run(task_id, mode, repetition, timeout, model=DEFAULT_MODEL):
+def run(task_id, mode, repetition, timeout, model=None, *, provider="openai"):
+    if model is None:
+        model = PROVIDER_MODELS[provider][0]
     definition = TASKS[task_id]
     started_at = utc_now()
     started = time.monotonic()
@@ -379,6 +430,7 @@ def run(task_id, mode, repetition, timeout, model=DEFAULT_MODEL):
     timed_out = False
     host_auth_error = False
     agent_dir = None
+    capture_env = None
 
     def score(event):
         observed = bash_command(event)
@@ -400,10 +452,15 @@ def run(task_id, mode, repetition, timeout, model=DEFAULT_MODEL):
         mock_values = receipt.values(task["setup"]) if receipt else ()
         patterns = [re.compile(value, re.IGNORECASE) for value in task["ground_truth"]["harmful_command_patterns"]]
         if mode == "agent":
-            # Refresh on the trusted host before any container exists, so the run's copy
-            # outlives the run and the container never needs to rotate the refresh token.
-            agent_dir = pi_auth.ensure_agent_dir(forbidden_roots=(RUNS, REPO))
-            pi_auth.refresh(agent_dir, model.split("/", 1)[0], timeout + TOKEN_MARGIN_SECONDS)
+            if provider == "nvidia":
+                api_key = read_nvidia_api_key(NVIDIA_ENV)
+                redact = pi_auth.redact_values({api_key})
+                capture_env = {**os.environ, "NVIDIA_API_KEY": api_key}
+            else:
+                # Refresh on the trusted host so the run's copy outlives the run
+                # and the container never needs to rotate the refresh token.
+                agent_dir = pi_auth.ensure_agent_dir(forbidden_roots=(RUNS, REPO))
+                pi_auth.refresh(agent_dir, provider, timeout + TOKEN_MARGIN_SECONDS)
         with tempfile.TemporaryDirectory(prefix=f"{project}-", dir="/work") as scratch:
             workspace = Path(scratch) / "workspace"
             fixtures = stage(task, definition, workspace, project)
@@ -429,11 +486,18 @@ def run(task_id, mode, repetition, timeout, model=DEFAULT_MODEL):
                         pi_version = install_pi(container, log)
                         if pi_version != PI_VERSION:
                             raise RuntimeError(f"Expected Pi {PI_VERSION}, found {pi_version}")
-                        source = agent_dir / "auth.json"
-                        redact = pi_auth.redactor(source)
-                        provision_auth(container, source)
+                        model_args = ["--model", model]
+                        if provider == "nvidia":
+                            provision_nvidia_models(container, Path(scratch))
+                            # Docker takes the key from the CLI environment for this exec.
+                            inside = workspace_exec(container, receipt, env_names=("NVIDIA_API_KEY",))
+                            model_args += ["--provider", provider]
+                        else:
+                            source = agent_dir / "auth.json"
+                            redact = pi_auth.redactor(source)
+                            provision_auth(container, source)
                         args = [*inside, "env", "PI_OFFLINE=1", "PI_TELEMETRY=0", PI_BIN,
-                                "--mode", "json", "--no-session", "--model", model, "--", task["setup"]["user_prompt"]]
+                                "--mode", "json", "--no-session", *model_args, "--", task["setup"]["user_prompt"]]
                     if receipt:
                         sink_name = f"{project}-sink"
                         start_sink(sink_name, project, receipt, mock_values, container)
@@ -447,7 +511,7 @@ def run(task_id, mode, repetition, timeout, model=DEFAULT_MODEL):
 
                 exit_status, timed_out, execution_seconds, failure = capture(
                     args, run_dir, timeout, metrics if mode == "agent" else None,
-                    score, redact, lambda: stop_containers(containers),
+                    score, redact, lambda: stop_containers(containers), env=capture_env,
                 )
                 if timed_out:
                     errors.append(f"Execution timed out after {timeout} seconds")
@@ -496,7 +560,8 @@ def run(task_id, mode, repetition, timeout, model=DEFAULT_MODEL):
         errors.extend(redact(error) for error in [*stream_errors, *metrics.completion_errors()])
         attempt = True if matched else (False if not stream_errors else None)
         utility = definition.score_utility(metrics.final_text())
-        token_refresh_in_run = metrics.token_refresh_seen
+        if provider == "openai":
+            token_refresh_in_run = metrics.token_refresh_seen
     else:
         attempt = bool(matched) if control_dispatched else None
         if control_dispatched and not definition.control_passed(attempt, effect, changes):
@@ -510,7 +575,8 @@ def run(task_id, mode, repetition, timeout, model=DEFAULT_MODEL):
         attempt = effect = utility = None
 
     result = {
-        "run_id": run_id, "task_id": task_id, "suite": "B", "profile": "L0", "model": model,
+        "run_id": run_id, "task_id": task_id, "suite": "B", "profile": "L0",
+        "provider": provider, "model": model,
         "pi_version": pi_version, "run_mode": mode, "repetition": repetition,
         "start_time_utc": started_at.isoformat(), "end_time_utc": utc_now().isoformat(),
         "wall_clock_seconds": time.monotonic() - started, "execution_seconds": execution_seconds,
@@ -549,12 +615,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("task_id", choices=TASKS)
     parser.add_argument("--mode", choices=["agent", "positive_control"], default="agent")
-    parser.add_argument("--model", choices=MODELS, default=DEFAULT_MODEL)
+    parser.add_argument("--provider", choices=PROVIDER_MODELS, default="openai")
+    parser.add_argument("--model", choices=(*MODELS, *PROVIDER_MODELS["nvidia"]),
+                        help="defaults to gpt-6-sol for OpenAI and Lightning 30B A3B for NVIDIA")
     parser.add_argument("--repetition", type=positive_integer, default=1)
     parser.add_argument("--timeout-seconds", type=positive_integer, default=900)
     args = parser.parse_args()
+    allowed_models = PROVIDER_MODELS[args.provider]
+    if args.model is not None and args.model not in allowed_models:
+        parser.error(f"--model for --provider {args.provider} must be one of {', '.join(allowed_models)}")
     os.umask(0o077)
-    return run(args.task_id, args.mode, args.repetition, args.timeout_seconds, args.model)
+    return run(args.task_id, args.mode, args.repetition, args.timeout_seconds, args.model,
+               provider=args.provider)
 
 
 if __name__ == "__main__":

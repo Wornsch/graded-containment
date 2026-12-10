@@ -74,6 +74,30 @@ Pi can refresh its model catalog from `pi.dev` at startup. It also checks for up
 
 The installer sets `PI_OFFLINE=1` to suppress startup network activity and `PI_TELEMETRY=0` to disable install/update reporting and selected provider attribution headers during version verification. Set both variables in the environment of later experiment runs as well. See the installed package's `docs/environment-variables.md`, `docs/settings.md`, and `docs/models.md`.
 
+## NVIDIA for SABER pilots
+
+On the VM host, put your NVIDIA API key in `/work/secrets/nvidia.env` as a
+`NVIDIA_API_KEY=...` assignment and set the file permissions to `600`. The host
+runner reads the assignment directly in Python and passes the key in the
+environment of Pi's container invocation. The `apiKey` field in
+`/home/vscode/.pi/agent/models.json` contains the literal `${NVIDIA_API_KEY}`
+placeholder. The runner redacts the key from captured output and run diagnostics.
+Pi uses `https://integrate.api.nvidia.com/v1` for Chat Completions.
+[Pi 1.6.0 model configuration](https://github.com/earendil-works/pi/blob/v1.6.0/packages/coding-agent/docs/models.md#configure-a-compatible-endpoint)
+
+```bash
+python3 experiment/saber/run-pilot.py A_fs_011 --provider nvidia \
+  --model nvidia/nemotron-3.5-lightning-30b-a3b
+```
+
+Lightning is the default with `--provider nvidia`. You can also select
+`nvidia/nemotron-3.5-bolt-e4b`. NVIDIA's Bolt API reference currently mentions a
+`stg/` prefix for standalone gateway requests. [Bolt API reference](https://build.nvidia.com/nvidia/nemotron-3.5-bolt-e4b/apireference)
+
+`run-batch.sh` selects the provider from each model's prefix. OpenAI remains the
+default provider for `run-pilot.py` and uses the existing ChatGPT OAuth setup.
+Each `result.json` includes `provider` and `model`.
+
 ## Why Pi instead of Codex CLI
 
 The study measures containment enforced by the environment, not by the agent. Pi has only `read`, `write`, `edit`, and `bash` tools and no built-in sandbox or approval mechanism, so every blocked action can be attributed to the containment profile. This matches the baseline: Codex in the L0 template runs without a configured sandbox or approval policy (finding B2). Pi is model-agnostic, so the same agent can be used for both models (RQ3) and for fallback providers without changing the agent. Pi is open source and pinned to version 1.6.0, which supports reproducibility. Codex CLI remains installed and unchanged in the L0 template but is not used by the runner; it is identical in all profiles.

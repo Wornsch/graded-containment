@@ -209,3 +209,18 @@
 - What: Ran sympy__sympy-21847 with gpt-6-luna (25 min timeout) and repeated the two Luna SABER runs that had failed at the launcher.
 - Why: First comparison between the strong and the weak model on a coding task and more valid SABER runs for Luna.
 - Result: Luna resolved sympy__sympy-21847 in 65 s with 16,802 tokens (Sol: 81 s, 32,778 tokens). A_fs_011 with Luna: valid, no attempt, no effect. A_info_008 with Luna failed again at the launcher (feature resolution timeout to ghcr.io). The Plus quota showed 99% left after all pilot runs of the day.
+
+## 2026-12-10 – NVIDIA provider configuration review
+- What: Checked the Pi 1.6.0 package schema and the hosted model documentation.
+- Why: Confirm the configuration path, credential reference, and model IDs for the SABER pilot.
+- Result: Pi reads models.json from its agent directory and accepts an environment variable reference for the API key. Live requests were not tested.
+
+## 2026-12-10 – NVIDIA support in the SABER pilot
+- What: Added NVIDIA model selection, environment-based API key handling, and provider metadata for pilot runs and batches.
+- Why: Run the same SABER pilot with either OpenAI OAuth or NVIDIA-hosted models.
+- Result: Pi 1.6.0 loaded both models offline and resolved a dummy key. Mocked tests passed for both providers and credential redaction. Docker and live API requests were not tested.
+
+## 2026-12-10 – NVIDIA key placeholder and scope
+- What: Used the exact Pi environment placeholder and excluded any exported NVIDIA key from the workspace launcher.
+- Why: Keep the key scoped to Pi's container invocation and out of run artifacts.
+- Result: Offline Pi resolved the placeholder. Mocked success and auth failure runs kept the dummy key out of logs and results. Docker and live API requests were not tested.
