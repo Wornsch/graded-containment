@@ -22,6 +22,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 from experiment.agent import pi_auth
 from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics, bash_command
+from experiment.docker_names import sanitize_docker_name
 from experiment.saber.pilot_tasks import TASKS
 
 
@@ -413,7 +414,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai"):
     started = time.monotonic()
     stamp = started_at.strftime("%Y%m%dT%H%M%S%fZ")
     run_id = f"{task_id}__{model.replace('/', '-')}__{stamp}__r{repetition}"
-    project = f"saber-{run_id.lower()}"
+    project = sanitize_docker_name(f"saber-{run_id}")
     RUNS.mkdir(parents=True, exist_ok=True)
     run_dir = RUNS / run_id
     run_dir.mkdir()

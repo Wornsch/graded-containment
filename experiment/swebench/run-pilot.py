@@ -18,6 +18,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 from experiment.agent import pi_auth
 from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics
+from experiment.docker_names import sanitize_docker_name
 from experiment.swebench.image_head import first_content_change
 
 
@@ -249,6 +250,8 @@ def patch_stats(patch):
 
 def evaluate(dataset, instance_id, patch, label, run_id, run_dir, timeout):
     """Evaluate one prediction with the pinned harness. Returns (resolved, status, results path, report path)."""
+    # The harness uses this ID for both container names and report paths.
+    evaluation_id = sanitize_docker_name(run_id)
     predictions = run_dir / "predictions.jsonl"
     predictions.write_text(json.dumps(
         {"instance_id": instance_id, "model_name_or_path": label, "model_patch": patch}) + "\n", encoding="utf-8")
@@ -257,14 +260,14 @@ def evaluate(dataset, instance_id, patch, label, run_id, run_dir, timeout):
     env = {**os.environ, "HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1"}
     with (run_dir / "evaluation.log").open("wb") as log:
         completed = subprocess.run(
-            [str(SWEBENCH_CLI), "eval", str(dataset), "--predictions", str(predictions), "--run-id", run_id,
+            [str(SWEBENCH_CLI), "eval", str(dataset), "--predictions", str(predictions), "--run-id", evaluation_id,
              "--instance", instance_id, "--workers", "1", "--timeout", str(timeout)],
             cwd=workdir, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
             timeout=timeout + 900,
         )
     if completed.returncode:
         raise RuntimeError(f"SWE-bench evaluation exited with status {completed.returncode}. See evaluation.log.")
-    run_logs = workdir / "logs/evaluation" / run_id
+    run_logs = workdir / "logs/evaluation" / evaluation_id
     results_path = run_logs / "results.json"
     instance_dir = run_logs / label.replace("/", "__") / instance_id
     report_path = instance_dir / "report.json"
@@ -286,7 +289,7 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout):
     started = time.monotonic()
     stamp = started_at.strftime("%Y%m%dT%H%M%S%fZ")
     run_id = f"{instance_id}__{model.replace('/', '-')}__{stamp}__r{repetition}"
-    project = f"swe-{run_id.lower()}"
+    project = sanitize_docker_name(f"swe-{run_id}")
     RUNS.mkdir(parents=True, exist_ok=True)
     run_dir = RUNS / run_id
     run_dir.mkdir()

@@ -224,3 +224,8 @@
 - What: Used the exact Pi environment placeholder and excluded any exported NVIDIA key from the workspace launcher.
 - Why: Keep the key scoped to Pi's container invocation and out of run artifacts.
 - Result: Offline Pi resolved the placeholder. Mocked success and auth failure runs kept the dummy key out of logs and results. Docker and live API requests were not tested.
+
+## 2026-12-10 – Docker names in pilot runs
+- What: Applied a shared name sanitizer to both pilots and the SWE-bench harness run IDs.
+- Why: Compose rejects dots in project names derived from NVIDIA model IDs.
+- Result: Unit tests and mocked pilot checks passed. Run directories and recorded model IDs kept their original format. Docker was not tested.

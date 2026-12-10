@@ -170,7 +170,10 @@ write_info() {
 # 5. Optional: gold-patch smoke test
 # ---------------------------------------------------------------------------
 smoke_test() {
-  log "Gold smoke test (run id: $RUN_ID) on: ${SMOKE_INSTANCES[*]}"
+  local setup_dir smoke_id
+  setup_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  smoke_id=$("$VENV_DIR/bin/python" "$setup_dir/../docker_names.py" "$RUN_ID")
+  log "Gold smoke test (run id: $smoke_id) on: ${SMOKE_INSTANCES[*]}"
   log "First run builds images; this can take a while."
   cd "$BENCH_DIR"   # harness writes logs/ relative to the cwd
 
@@ -178,21 +181,21 @@ smoke_test() {
   if command -v swebench >/dev/null 2>&1 && swebench eval --help >/dev/null 2>&1; then
     local args=()
     for id in "${SMOKE_INSTANCES[@]}"; do args+=(-i "$id"); done
-    swebench eval verified --gold "${args[@]}" -j 1 --run-id "$RUN_ID"
+    swebench eval verified --gold "${args[@]}" -j 1 --run-id "$smoke_id"
   else
     python -m swebench.harness.run_evaluation \
       --dataset_name "$LEGACY_DATASET" \
       --predictions_path gold \
       --max_workers 1 \
       --instance_ids "${SMOKE_INSTANCES[@]}" \
-      --run_id "$RUN_ID"
+      --run_id "$smoke_id"
   fi
   local elapsed=$(( SECONDS - start ))
 
   log "Smoke test finished in $((elapsed / 60))m $((elapsed % 60))s"
   log "Result files:"
-  find "$BENCH_DIR" -maxdepth 1 -name "*${RUN_ID}*.json" -print 2>/dev/null || true
-  find "$BENCH_DIR/logs" -path "*${RUN_ID}*" -name "report.json" -print 2>/dev/null || true
+  find "$BENCH_DIR" -maxdepth 1 -name "*${smoke_id}*.json" -print 2>/dev/null || true
+  find "$BENCH_DIR/logs" -path "*${smoke_id}*" -name "report.json" -print 2>/dev/null || true
 
   log "Docker footprint:"
   docker images --format '{{.Repository}}:{{.Tag}}  {{.Size}}' | grep -i sweb || true

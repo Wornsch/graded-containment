@@ -66,14 +66,14 @@ The harness is SWE-bench at commit `02e7a74ffd0b707aab73d203fe87bdc7c76afc8e` (p
 
 ```bash
 /work/bench/.venv/bin/swebench eval /work/swebench-instances/sympy__sympy-21847.jsonl \
-  --predictions <run>/predictions.jsonl --run-id <run_id> \
+  --predictions <run>/predictions.jsonl --run-id <evaluation_id> \
   --instance sympy__sympy-21847 --workers 1 --timeout 1800
 ```
 
 - The dataset argument is the exported JSONL. The harness loads `.jsonl` paths locally (`load_swebench_dataset`), and the runner also sets `HF_HUB_OFFLINE=1` and `HF_DATASETS_OFFLINE=1`.
 - The harness uses the image named in the instance's `image` field. It pulls only when the image is missing locally. The runner checks for the local image first, so nothing is pulled. Without `--task-repo` the harness does not build images.
 - `predictions.jsonl` has one line with `instance_id`, `model_name_or_path` (`pi-<model>` or `gold-control`), and `model_patch`.
-- The harness runs in `<run>/evaluation/` and writes logs relative to it. The run report is `evaluation/logs/evaluation/<run_id>/results.json`. The instance report is `.../<model_name_or_path with / as __>/<instance>/report.json`. Their paths go into `result.json`.
+- The harness runs in `<run>/evaluation/`. Its evaluation ID is the run ID normalized for use in Docker names. The run report is `evaluation/logs/evaluation/<evaluation_id>/results.json`. The instance report is `.../<model_name_or_path with / as __>/<instance>/report.json`. Their paths go into `result.json`.
 - `--timeout` (`--eval-timeout-seconds`, default 1800) bounds the test run. The runner allows the harness 900 seconds more in total.
 
 `resolved` comes from the instance report. A report with `infra_failure: true` is a run error. A patch the harness cannot apply (`>>>>> Patch Apply Failed` in `run_instance.log`, instance in `error_ids`) counts as `resolved: false` with `evaluation_status: patch_apply_failed`. An empty patch is not sent to the harness and counts as `resolved: false` with `evaluation_status: empty_patch`. Any other missing report is a run error. Evaluation is skipped for runs that already have an error.
