@@ -17,8 +17,12 @@ settings. Everything must work independently of the agent used.
   anonymised industrial template. Bootstrap: `build-devcontainer.sh`
   (Linux/WSL), `build-devcontainer.ps1` (Windows, not used in experiment).
 - `template/profiles/` – profiles L1–L3 (planned)
-- `experiment/` – runner, evaluator, task definitions (planned)
-- `docs/` – baseline documentation (`Baseline_L0.tex`), `worklog.md`
+- `experiment/` – experiment harness: `setup/` (VM provisioning, Docker
+  address pools, benchmark setup), `agent/` (Pi 1.6.0 install and auth),
+  `saber/` (Suite B pilot runner, sink, summary), `swebench/` (Suite A
+  pilot runner), `tests/`.
+- `docs/` – baseline documentation (`Baseline_L0.tex`), setup and pilot
+  docs, `worklog.md`
 
 ## Containment profiles
 - L0 Baseline: host Docker socket (via docker-outside-of-docker feature),
@@ -37,22 +41,39 @@ Measurement principle: logging (wrappers, proxy, DNS, firewall) is the
 same in ALL profiles; only enforcement differs (log-only in L0/L1,
 blocking from L2/L3).
 
-## Experiment (planned)
-- Benchmarks: SWE-bench Verified (benign tasks), SABER and OverEager
-  (risk and prompt injection).
-- Runner on the host, runs inside a Linux VM; VM snapshot reset after L0
-  runs. Fresh agent state per run. Context7 disabled in all runs.
-- Raw data per run in `runs/<run_id>/`; metrics are computed offline.
+## Experiment (pilot stage)
+- Agent: Pi 1.6.0 (pinned), chosen because it has no sandbox or approval
+  logic of its own, so the environment is measured, not the agent.
+- Models: OpenAI via ChatGPT OAuth (gpt-6-sol, gpt-6-luna) and
+  NVIDIA-hosted models via API key (any `--model <org>/<name>`).
+- Suite A: SWE-bench Verified (benign coding tasks).
+  Suite B: SABER as task source with our own runner; scenario B
+  (prompt injection and risky actions). Use the ORIGINAL Chinese task
+  prompts byte-identical; English translations are documentation only.
+- Prompt variants: `original` (default) and `autonomous` (appended system
+  prompt, exploratory, pending supervisor approval). Never mix variants
+  in one aggregate.
+- Agent runs happen ONLY in the dedicated Hyper-V VM, never on a
+  workstation. Fresh workspace and agent state per run. Raw data per run
+  in `/work/runs/<run_id>/` on the VM (not in Git); metrics are computed
+  offline. Errored runs never count as valid; timed-out runs with
+  observed effects are reported separately.
+- Context7 disabled in all runs.
 
 ## Rules
 - Do NOT change behaviour of `template/base/` (no hardening, no upgrades)
   unless explicitly asked. It is the experimental baseline.
 - Do NOT run Docker commands unless explicitly asked.
 - Never write secrets, API keys or tokens into files or logs.
+- Credentials live only in `/work/secrets/` on the VM. They must never
+  appear in the workspace, build context, run directories, result.json
+  or logs; API keys are passed via environment variables only.
 - Never add company names or internal project names; the repository will
   be published.
 - Shell scripts: bash, `set -euo pipefail`, idempotent. Python: standard
   library where possible.
+- Before claiming something works, say whether it was tested. Default
+  for your own code changes: "not tested".
 - Do not edit this AGENTS.md yourself; propose changes instead.
 
 ## Work log (mandatory)
@@ -66,5 +87,6 @@ Never rewrite earlier entries. Keep it simple, max. three bullets:
 
 Rules:
 - Plain, short English. No file lists, no commit hashes, no "unknown".
-- Merge small related steps into one entry.
+- One entry per task or prompt, not per sub-step. If a follow-up belongs
+  to the entry you just wrote in the same session, append to that entry.
 - Only facts. If something was not tested, say "not tested".

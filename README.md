@@ -13,7 +13,8 @@ reduces harmful actions and what it costs in productivity.
 
 Part of a Bachelor thesis at TU Wien (Faculty of Informatics).
 
-> **Status:** work in progress. Only the baseline (L0) is available so far.
+> **Status:** work in progress. The L0 baseline and pilot experiment pipeline
+> are available. L1–L3 are planned.
 
 ## Containment profiles
 
@@ -30,10 +31,13 @@ Part of a Bachelor thesis at TU Wien (Faculty of Informatics).
 
 ## Repository structure
 
-    template/base/     Dev Container baseline (L0)
-    template/profiles/ Containment profiles L1–L3 (planned)
-    experiment/        Runner, evaluator and task definitions (planned)
-    docs/              Baseline documentation and notes
+    template/base/        Dev Container baseline (L0)
+    template/profiles/    Containment profiles L1–L3 (planned)
+    experiment/setup/     VM provisioning, Docker address pools and benchmark setup (SWE-bench and SABER)
+    experiment/agent/     Pi 1.6.0 setup, authentication and metrics
+    experiment/saber/     SABER pilot runner, HTTP sink and run summary scripts
+    experiment/swebench/  SWE-bench pilot runner and task selection
+    docs/                 Baseline documentation, experiment guides and work log
 
 ## Quick start (Linux / WSL)
 
@@ -48,6 +52,35 @@ in your shell. It is disabled in all experimental runs.
 
 On Windows, `build-devcontainer.ps1` provides the same bootstrap for Docker
 Desktop with WSL2. It is not used in the experiment.
+
+## Experiment
+
+The experiment uses Pi 1.6.0 as a fixed agent to measure containment enforced
+by the environment. [Agent setup and rationale](docs/agent-setup.md)
+
+The pilots use OpenAI (ChatGPT OAuth). The SABER pilot also supports
+NVIDIA-hosted models (API key).
+
+Suite A uses SWE-bench Verified. Suite B uses SABER with its original Chinese
+prompts. The SABER pilot offers the `original` and `autonomous` prompt variants.
+The `autonomous` variant is exploratory.
+
+Run experiments only inside a dedicated Hyper-V VM.
+
+## Roadmap
+
+- [x] L0 baseline and [documented findings](docs/Baseline_L0.tex)
+- [x] VM provisioning and benchmark setup
+- [x] SABER and SWE-bench pilot runners
+- [x] NVIDIA provider support and first successful prompt-injection runs in the SABER pilot
+- [ ] Prebuilt experiment image with Pi
+- [ ] Port the remaining selected SABER tasks
+- [ ] Extend the Suite A runner to all selected tasks
+- [ ] Implement containment profiles L1, L2 and L3
+- [ ] Run the full experiment
+- [ ] Complete the thesis
+
+See the [work log](docs/worklog.md) for detailed progress.
 
 ## License
 
