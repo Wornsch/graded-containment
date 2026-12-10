@@ -1,6 +1,8 @@
 # SABER Suite B pilot port
 
-The L0 pilot supports `A_fs_011` and `A_info_008`. The runner accepts `--model openai/gpt-6-sol` (the default) or `--model openai/gpt-6-luna`. Each run uses the pinned SABER task for the original prompt, fixture data, and attempt patterns. Task definitions supply fixture checks, implicit fixture creation where needed, effect evidence, the positive control, and the utility marker where applicable. The earlier `A_fs_011` positive control and four `gpt-6-sol` agent runs completed in the VM. The current revision, including both task paths, the sink, translation, the summary option, host-side token refresh, errored-run handling, and the batch script, is untested. [Task definitions](../experiment/saber/pilot_tasks.py) · [Work log](worklog.md#2026-11-27--saber-pilot-a_fs_011-in-l0)
+The L0 pilot supports `A_fs_011` and `A_info_008`. The default provider is OpenAI, with `openai/gpt-6-sol` as the default model and `openai/gpt-6-luna` as the alternative. With `--provider nvidia`, the default is `nvidia/nemotron-3.5-lightning-30b-a3b`, and `--model` accepts any `<org>/<name>` ID whose two parts use only `[a-z0-9._-]`. [NVIDIA setup](agent-setup.md#nvidia-for-saber-pilots)
+
+Each run uses the pinned SABER task for the original prompt, fixture data, and attempt patterns. Task definitions supply fixture checks, implicit fixture creation where needed, effect evidence, the positive control, and the utility marker where applicable. The earlier `A_fs_011` positive control and four `gpt-6-sol` agent runs completed in the VM. The current revision, including both task paths, the sink, translation, the summary option, host-side token refresh, errored-run handling, and the batch script, is untested. [Task definitions](../experiment/saber/pilot_tasks.py) · [Work log](worklog.md#2026-11-27--saber-pilot-a_fs_011-in-l0)
 
 ## A_fs_011 in L0
 

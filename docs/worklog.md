@@ -244,3 +244,8 @@
 - What: Added Docker pool setup to VM provisioning, a route check to both pilots, and VM recovery instructions.
 - Why: A Docker bridge route overlapped the WSL subnet and broke SSH to the VM.
 - Result: The configuration, provisioning, runner checks, and recovery steps were not tested.
+
+## 2026-12-10 – NVIDIA model IDs in SABER
+- What: Added format-only NVIDIA model selection and documented how Pi receives the selected ID.
+- Why: Allow NVIDIA model IDs beyond the two original choices.
+- Result: Not tested.

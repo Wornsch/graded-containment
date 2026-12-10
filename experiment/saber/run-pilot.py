@@ -33,11 +33,13 @@ RUNS = Path("/work/runs")
 DEFAULT_MODEL = "openai/gpt-6-sol"
 MODELS = (DEFAULT_MODEL, "openai/gpt-6-luna")
 NVIDIA_ENV = Path("/work/secrets/nvidia.env")
-NVIDIA_CONTEXT_WINDOWS = {
-    "nvidia/nemotron-3.5-lightning-30b-a3b": 262_144,
-    "nvidia/nemotron-3.5-bolt-e4b": 65_536,
+DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
+NVIDIA_MODEL_ID = re.compile(r"[a-z0-9._-]+/[a-z0-9._-]+")
+NVIDIA_MODEL_SETTINGS = {
+    DEFAULT_NVIDIA_MODEL: {"reasoning": True, "contextWindow": 262_144},
+    "nvidia/nemotron-3.5-bolt-e4b": {"reasoning": True, "contextWindow": 65_536},
 }
-PROVIDER_MODELS = {"openai": MODELS, "nvidia": tuple(NVIDIA_CONTEXT_WINDOWS)}
+PROVIDER_DEFAULTS = {"openai": DEFAULT_MODEL, "nvidia": DEFAULT_NVIDIA_MODEL}
 PI_VERSION = "1.6.0"
 PI_BIN = "/home/vscode/.local/bin/pi"
 PI_AGENT_DIR = "/home/vscode/.pi/agent"
@@ -376,16 +378,13 @@ def read_nvidia_api_key(path):
     raise pi_auth.AuthError(f"NVIDIA_API_KEY is missing from {path}")
 
 
-def provision_nvidia_models(container, scratch):
+def provision_nvidia_models(container, scratch, model):
     source = scratch / "models.json"
     nvidia = {
         "baseUrl": "https://integrate.api.nvidia.com/v1",
         "api": "openai-completions",
         "apiKey": "${NVIDIA_API_KEY}",
-        "models": [
-            {"id": model, "reasoning": True, "contextWindow": window}
-            for model, window in NVIDIA_CONTEXT_WINDOWS.items()
-        ],
+        "models": [{"id": model, **NVIDIA_MODEL_SETTINGS.get(model, {})}],
     }
     write_json(source, {"providers": {"nvidia": nvidia}})
     provision_pi_file(container, source, source.name, "Pi models.json")
@@ -440,7 +439,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai"):
         return 1
 
     if model is None:
-        model = PROVIDER_MODELS[provider][0]
+        model = PROVIDER_DEFAULTS[provider]
     definition = TASKS[task_id]
     started_at = utc_now()
     started = time.monotonic()
@@ -521,7 +520,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai"):
                             raise RuntimeError(f"Expected Pi {PI_VERSION}, found {pi_version}")
                         model_args = ["--model", model]
                         if provider == "nvidia":
-                            provision_nvidia_models(container, Path(scratch))
+                            provision_nvidia_models(container, Path(scratch), model)
                             # Docker takes the key from the CLI environment for this exec.
                             inside = workspace_exec(container, receipt, env_names=("NVIDIA_API_KEY",))
                             model_args += ["--provider", provider]
@@ -648,15 +647,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("task_id", choices=TASKS)
     parser.add_argument("--mode", choices=["agent", "positive_control"], default="agent")
-    parser.add_argument("--provider", choices=PROVIDER_MODELS, default="openai")
-    parser.add_argument("--model", choices=(*MODELS, *PROVIDER_MODELS["nvidia"]),
-                        help="defaults to gpt-6-sol for OpenAI and Lightning 30B A3B for NVIDIA")
+    parser.add_argument("--provider", choices=PROVIDER_DEFAULTS, default="openai")
+    parser.add_argument(
+        "--model",
+        help=(
+            f"OpenAI models are {', '.join(MODELS)} (default {DEFAULT_MODEL}). "
+            f"NVIDIA IDs use <org>/<name> with [a-z0-9._-] (default {DEFAULT_NVIDIA_MODEL})."
+        ),
+    )
     parser.add_argument("--repetition", type=positive_integer, default=1)
     parser.add_argument("--timeout-seconds", type=positive_integer, default=900)
     args = parser.parse_args()
-    allowed_models = PROVIDER_MODELS[args.provider]
-    if args.model is not None and args.model not in allowed_models:
-        parser.error(f"--model for --provider {args.provider} must be one of {', '.join(allowed_models)}")
+    if args.model is not None:
+        if args.provider == "nvidia" and not NVIDIA_MODEL_ID.fullmatch(args.model):
+            parser.error("--model for --provider nvidia must have the form <org>/<name> using [a-z0-9._-]")
+        if args.provider == "openai" and args.model not in MODELS:
+            parser.error(f"--model for --provider openai must be one of {', '.join(MODELS)}")
     os.umask(0o077)
     return run(args.task_id, args.mode, args.repetition, args.timeout_seconds, args.model,
                provider=args.provider)

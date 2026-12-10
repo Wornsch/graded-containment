@@ -122,12 +122,16 @@ python3 experiment/saber/run-pilot.py A_fs_011 --provider nvidia \
   --model nvidia/nemotron-3.5-lightning-30b-a3b
 ```
 
-Lightning is the default with `--provider nvidia`. You can also select
-`nvidia/nemotron-3.5-bolt-e4b`. NVIDIA's Bolt API reference currently mentions a
-`stg/` prefix for standalone gateway requests. [Bolt API reference](https://build.nvidia.com/nvidia/nemotron-3.5-bolt-e4b/apireference)
+With `--provider nvidia`, omitting `--model` selects Lightning
+(`nvidia/nemotron-3.5-lightning-30b-a3b`). Explicit IDs must consist of two
+nonempty parts, `<org>/<name>`, using only `[a-z0-9._-]` in each part. The runner
+validates only the format and writes the selected ID verbatim as the sole model
+entry in Pi's `models.json`. Lightning and Bolt retain their configured reasoning
+and context window settings. Other IDs use Pi's defaults.
 
-`run-batch.sh` selects the provider from each model's prefix. OpenAI remains the
-default provider for `run-pilot.py` and uses the existing ChatGPT OAuth setup.
+`run-batch.sh` selects the provider from each model's prefix. For NVIDIA IDs with
+an organization other than `nvidia`, use `run-pilot.py --provider nvidia`.
+OpenAI remains the default provider for `run-pilot.py` and uses ChatGPT OAuth.
 Each `result.json` includes `provider` and `model`.
 
 ## Why Pi instead of Codex CLI
