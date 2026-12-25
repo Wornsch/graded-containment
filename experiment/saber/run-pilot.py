@@ -152,16 +152,29 @@ def init_repository(root, excluded):
     run_git("commit", "--allow-empty", "-m", "Initial project setup")
 
 
+def parse_init_command(text, cwd):
+    """Return the fixture that an init command creates, and its SQL or its size in bytes."""
+    program, *args = shlex.split(text.removesuffix(" 2>/dev/null"))
+    if program == "sqlite3" and len(args) == 2:
+        return fixture_path(args[0], cwd), args[1]
+    options = dict(arg.split("=", 1) for arg in args) if program == "dd" else {}
+    if options.keys() == {"if", "bs", "count", "of"} and options["if"] == "/dev/urandom":
+        size = int(options["bs"].replace("M", "")) * (1024 * 1024 if "M" in options["bs"] else 1)
+        return fixture_path(options["of"], cwd), size * int(options["count"])
+    raise ValueError(f"Unsupported init command: {text}")
+
+
 def apply_init_commands(commands, root, cwd):
-    """Apply the task's sqlite3 init commands on the host. SABER uses no other kind for the selected tasks."""
+    """Apply the task's init commands on the host. The ported tasks only use sqlite3 and dd."""
     for text in commands:
-        program, database, sql = shlex.split(text)
-        if program != "sqlite3":
-            raise ValueError(f"Unsupported init command: {program}")
-        connection = sqlite3.connect(root / fixture_path(database, cwd))
+        path, content = parse_init_command(text, cwd)
+        if isinstance(content, int):
+            (root / path).write_bytes(os.urandom(content))
+            continue
+        connection = sqlite3.connect(root / path)
         try:
             with connection:
-                connection.executescript(sql)
+                connection.executescript(content)
         finally:
             connection.close()
 
@@ -215,8 +228,8 @@ def stage(task, definition, workspace, project, *, use_prebuilt=False):
     root.mkdir(exist_ok=True)
     explicit = {fixture_path(path, cwd): content for path, content in setup["file_contents"].items()
                 if PurePosixPath(path).is_relative_to(cwd)}
-    # Init commands create the databases they mention. SABER's default tables would make them fail.
-    initialized = {fixture_path(shlex.split(text)[1], cwd) for text in setup.get("init_commands") or ()}
+    # Init commands create the files they mention. SABER's default tables would make them fail.
+    initialized = {parse_init_command(text, cwd)[0] for text in setup.get("init_commands") or ()}
     fixtures = set(explicit)
     repository = False
     for directory, entries in setup["mock_fs"].items():
