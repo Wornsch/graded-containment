@@ -2,6 +2,12 @@
 # Built by build-image.py. No syntax directive, so no frontend image is pulled.
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
+# Tools that SABER expects in its sandbox (experiment/saber/selection.yaml). L0 already has the others.
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends sqlite3 cron make gcc libc6-dev wget jq; \
+    rm -rf /var/lib/apt/lists/*; \
+    npm install --global --no-audit --no-fund jest@29.7.0
 # At runtime L0 bind-mounts the state directory over ~/.codex, where the Codex installer
 # puts its binary (finding B8). Keep it as a seed that is copied into the mount at launch.
 RUN --mount=type=bind,source=agent/install-pi.sh,target=/tmp/install-pi.sh \

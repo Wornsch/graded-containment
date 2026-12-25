@@ -121,8 +121,10 @@ def main():
         if old == new:
             print(f"same  {name}: {new[:110]}")
             continue
-        label = "info " if name in INFORMATIONAL else "DIFF "
-        different += name not in INFORMATIONAL
+        # The experiment image adds the SABER tools. Only packages missing from it count as a difference.
+        expected = name in INFORMATIONAL or (name == "apt_packages" and set(old.split()) <= set(new.split()))
+        label = "info " if expected else "DIFF "
+        different += not expected
         if name.startswith("apt_"):
             # Show only the packages that differ.
             before, after = set(old.split()), set(new.split())

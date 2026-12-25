@@ -23,7 +23,8 @@ VERIFY = (
     "set -e; "
     f"cp -a {prebuilt.CODEX_SEED} /home/vscode/.codex; "
     "PI_OFFLINE=1 PI_TELEMETRY=0 /home/vscode/.local/bin/pi --version; "
-    "/home/vscode/.local/bin/codex --version"
+    "/home/vscode/.local/bin/codex --version; "
+    "command -v git python3 sqlite3 make gcc curl wget ssh crontab node npm jq jest >&2"
 )
 
 

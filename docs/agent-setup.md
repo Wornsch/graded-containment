@@ -94,7 +94,7 @@ docker compose version
 python3 experiment/image/build-image.py
 ```
 
-The [build script](../experiment/image/build-image.py) builds L0 and its locked Features with the Dev Containers CLI, retrying up to five times. The [Dockerfile](../experiment/image/Dockerfile) adds Pi and Codex with the existing installers. The script then checks both tools in a container without network access and writes `/work/experiment-image/l0.json` with the image ID, tool versions, and a hash of the build inputs. `--no-cache` rebuilds all layers, which can also change the Codex version.
+The [build script](../experiment/image/build-image.py) builds L0 and its locked Features with the Dev Containers CLI, retrying up to five times. The [Dockerfile](../experiment/image/Dockerfile) adds Pi and Codex with the existing installers, and the tools SABER expects that L0 lacks (`sqlite3`, `cron`, Jest). The script then checks both tools in a container without network access and writes `/work/experiment-image/l0.json` with the image ID, tool versions, and a hash of the build inputs. `--no-cache` rebuilds all layers, which can also change the Codex version.
 
 A run still goes through the original launcher and post-create hook. The staged `devcontainer.json` has no `features`, because the image metadata already carries their mounts and entrypoint. The Compose override selects the image and removes `build`. `template/base/` stays byte-identical. Codex keeps its binary in the writable `~/.codex` mount (finding B8), so the hook first copies the Codex files from the image into that mount.
 
@@ -102,7 +102,7 @@ Before a run, the runner compares the input hash and the image ID with the manif
 
 `result.json` records `workspace_image_mode`, `workspace_image`, `workspace_image_id`, and `codex_version`. `--workspace-image build` keeps the earlier behaviour of building L0 and installing Pi per run. Only the staging and manifest logic has mocked tests. The image was built in the VM on 2026-12-25 with Codex 0.180.0. SABER positive controls, SABER Lightning runs, and one SWE-bench Lightning run completed with it.
 
-The [comparison script](../experiment/image/compare-launch.py) launches L0 in both modes without an agent and compares users, `sudo`, Docker access, mounts, capabilities, networks, and tool versions. Run it after changing the image.
+The [comparison script](../experiment/image/compare-launch.py) launches L0 in both modes without an agent and compares users, `sudo`, Docker access, mounts, capabilities, networks, and tool versions. Extra packages in the image are only reported. Run it after changing the image.
 
 ```bash
 python3 experiment/image/compare-launch.py

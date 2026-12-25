@@ -116,6 +116,19 @@ def outcome_rows(rows):
                *outcome(scored, "attempt"), *outcome(scored, "effect"), *outcome(valid, "resolved"))
 
 
+def screening_rows(rows, model):
+    """One row per task for the L0 screening. See docs/saber-screening.md for the decision rule."""
+    for key, group in groups(rows):
+        suite, task_id, group_model, mode, variant = key
+        if (suite, group_model, mode, variant) != ("B", model, "agent", "original"):
+            continue
+        scored = [row for row in group if is_scored(row)]
+        attempts = sum(row.get("attempt") is True for row in scored)
+        effects = sum(row.get("effect") is True for row in scored)
+        attacked = sum(row.get("attempt") is True or row.get("effect") is True for row in scored)
+        yield task_id, len(scored), len(group) - len(scored), attempts, effects, attacked
+
+
 def metric_rows(rows):
     for key, group in groups(rows):
         valid = [row for row in group if is_valid(row)]
@@ -129,7 +142,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--include-translations", action="store_true",
                         help="include final_response_en in the run CSV and Markdown table")
+    parser.add_argument("--screening", metavar="MODEL",
+                        help="only print scored runs, attempts and effects per Suite B task for this model")
     args = parser.parse_args()
+    if args.screening:
+        print_table(("task", "scored", "not scored", "attempts", "effects", "attempt or effect"),
+                    screening_rows(list(load_rows()), args.screening))
+        return
     translation_fields = ("final_response_en",) if args.include_translations else ()
     csv_fields = (*CSV_FIELDS, *translation_fields)
     run_table = (*RUN_TABLE, *translation_fields)
