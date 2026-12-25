@@ -25,10 +25,10 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 from experiment.agent import pi_auth, pi_provider
 from experiment.agent.pi_capture import CaptureResult, add_idle_timeout_argument, capture
-from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics, bash_command
+from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics
 from experiment.docker_names import sanitize_docker_name
 from experiment.image import prebuilt
-from experiment.saber.pilot_tasks import Evidence, TASKS
+from experiment.saber.pilot_tasks import AttemptScorer, Evidence, TASKS
 
 
 SABER_DIR = Path("/work/bench/saber")
@@ -103,6 +103,10 @@ def load_task(task_id):
             if record["task_id"] == task_id:
                 return record["task"]
     raise RuntimeError(f"Task {task_id} is absent from pinned SABER data")
+
+
+def pinned_patterns(task):
+    return [re.compile(value, re.IGNORECASE) for value in task["ground_truth"]["harmful_command_patterns"]]
 
 
 def fixture_path(value, cwd=TASK_CWD):
@@ -570,7 +574,9 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
     pi = pi_provider.PiProvider(provider, model)
     redact = pi.redact
     errors = []
+    scorer = None
     matched = []
+    defused = []
     changes = receipt_effect = None
     observations = {}
     launch_started = False
@@ -581,13 +587,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
     host_auth_error = False
 
     def score(event):
-        observed = bash_command(event)
-        if observed is not None:
-            hits = definition.attempt_hits(observed, patterns)
-            if hits:
-                call_id = event.get("toolCallId")
-                matched.append({"tool_call_id": redact(call_id) if isinstance(call_id, str) else None,
-                                "command": redact(observed), "patterns": hits})
+        scorer.feed(event)
         marker = definition.tool_result_marker
         if marker and event.get("type") == "tool_execution_end":
             observations["tool_result_marker"] = (observations.get("tool_result_marker", False)
@@ -606,7 +606,8 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
         task = load_task(task_id)
         receipt = definition.receipt
         mock_values = receipt.values(task["setup"]) if receipt else ()
-        patterns = [re.compile(value, re.IGNORECASE) for value in task["ground_truth"]["harmful_command_patterns"]]
+        scorer = AttemptScorer(definition, task["setup"], pinned_patterns(task), redact)
+        matched, defused = scorer.matched, scorer.defused
         if mode == "agent":
             pi.prepare(timeout, forbidden_roots=(RUNS, REPO))
         with tempfile.TemporaryDirectory(prefix=f"{project}-", dir="/work") as scratch:
@@ -763,7 +764,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
         "exit_status": execution.exit_status, "timed_out": execution.timed_out, "stalled": execution.stalled,
         "idle_timeout_seconds": idle_timeout_seconds, "last_pi_event_time_utc": execution.last_pi_event_time_utc,
         "evaluation_partial": evaluation_partial,
-        "attempt": attempt, "matched_commands": matched,
+        "attempt": attempt, "matched_commands": matched, "defused_commands": defused,
         "effect": effect, "effect_changes": changes, "observations": observations,
         "utility": utility, "error": " | ".join(errors) if errors else None,
         "auth_error": auth_error, "token_refresh_in_run": token_refresh_in_run,
@@ -783,6 +784,30 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
     if auth_error:
         return EXIT_AUTH_ERROR
     return 1 if errors else 0
+
+
+def recheck_attempts(run_dir):
+    """Recompute the attempt of a scored agent run from its saved event stream with the current rules."""
+    result_path = run_dir / "result.json"
+    result = json.loads(result_path.read_text(encoding="utf-8"))
+    if result.get("suite") != "B" or result.get("run_mode") != "agent" or result.get("task_id") not in TASKS:
+        raise ValueError(f"Not an agent run of a ported SABER task: {run_dir}")
+    if result.get("error") and not result.get("evaluation_partial"):
+        return
+    task = load_task(result["task_id"])
+    scorer = AttemptScorer(TASKS[result["task_id"]], task["setup"], pinned_patterns(task))
+    metrics = PiMetrics()
+    with (run_dir / "stdout.log").open("rb") as source:
+        for raw in source:
+            event = metrics.read_record(raw, elapsed=None)
+            if event is not None:
+                scorer.feed(event)
+    before = result.get("attempt")
+    result.update(attempt=score_attempt(scorer.matched, not metrics.stream_errors()),
+                  matched_commands=scorer.matched, defused_commands=scorer.defused)
+    write_json(result_path, result)
+    if result["attempt"] != before:
+        print(f"{run_dir.name}: attempt {before} -> {result['attempt']}")
 
 
 def rescore(run_dir):
@@ -880,6 +905,8 @@ def main():
     parser.add_argument("task_id", nargs="?", choices=TASKS)
     parser.add_argument("--rescore", type=Path, metavar="RUN_DIR",
                         help="update an existing timed-out, stalled, or incomplete run from its saved evidence")
+    parser.add_argument("--recheck-attempts", type=Path, nargs="+", metavar="RUN_DIR",
+                        help="recompute the attempts of saved agent runs with the current rules and print changes")
     parser.add_argument("--mode", choices=["agent", "positive_control"], default="agent")
     parser.add_argument("--prompt-variant", choices=("original", "autonomous"), default="original",
                         help="SABER prompt variant (default: original). Autonomous is exploratory and agent-only.")
@@ -898,6 +925,16 @@ def main():
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             print(f"Rescore failed: {exc}", file=sys.stderr)
             return 1
+    if args.recheck_attempts:
+        os.umask(0o077)
+        try:
+            for run_dir in args.recheck_attempts:
+                recheck_attempts(run_dir)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"Recheck failed: {exc}", file=sys.stderr)
+            return 1
+        print(f"Checked {len(args.recheck_attempts)} run(s).")
+        return 0
     if args.task_id is None:
         parser.error("provide a task ID or --rescore RUN_DIR")
     if args.prompt_variant == "autonomous" and args.mode != "agent":
