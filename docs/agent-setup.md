@@ -84,6 +84,24 @@ docker compose -f template/base/.devcontainer/devcontainer-compose.yaml \
   ps --status running workspace
 ```
 
+## Prebuilt experiment image
+
+Both pilot runners use a prebuilt L0 image with Pi 1.6.0 by default. Runs then start without building L0, resolving Features on `ghcr.io`, or downloading Codex and Pi. Build it once in the VM, and again whenever a runner reports that it is out of date. The build needs network access. Launching runs needs Docker Compose 2.24 or newer.
+
+```bash
+cd /work/graded-containment
+docker compose version
+python3 experiment/image/build-image.py
+```
+
+The [build script](../experiment/image/build-image.py) builds L0 and its locked Features with the Dev Containers CLI, retrying up to five times. The [Dockerfile](../experiment/image/Dockerfile) adds Pi and Codex with the existing installers. The script then checks both tools in a container without network access and writes `/work/experiment-image/l0.json` with the image ID, tool versions, and a hash of the build inputs. `--no-cache` rebuilds all layers, which can also change the Codex version.
+
+A run still goes through the original launcher and post-create hook. The staged `devcontainer.json` has no `features`, because the image metadata already carries their mounts and entrypoint. The Compose override selects the image and removes `build`. `template/base/` stays byte-identical. Codex keeps its binary in the writable `~/.codex` mount (finding B8), so the hook first copies the Codex files from the image into that mount.
+
+Before a run, the runner compares the input hash and the image ID with the manifest and stops on a mismatch. An L0 agent holds the Docker socket, so it could retag or replace the image. This check catches a changed tag. It cannot detect an agent that also rewrites the manifest through a host mount.
+
+`result.json` records `workspace_image_mode`, `workspace_image`, `workspace_image_id`, and `codex_version`. `--workspace-image build` keeps the earlier behaviour of building L0 and installing Pi per run. Only the staging and manifest logic has mocked tests. The image build and the runs are untested.
+
 ## Pi setup for L0
 
 The Linux bootstrap reads `template/base/project.json`, generates the Compose configuration, and starts the workspace through the Dev Containers CLI. The Dockerfile copies Node.js from `node:24-trixie-slim` into the Python 3.14 image. Compose selects npm 11. The baseline post-create hook verifies the toolchain and installs Codex.

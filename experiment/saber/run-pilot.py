@@ -26,6 +26,7 @@ from experiment.agent import pi_auth, pi_provider
 from experiment.agent.pi_capture import CaptureResult, add_idle_timeout_argument, capture
 from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics, bash_command
 from experiment.docker_names import sanitize_docker_name
+from experiment.image import prebuilt
 from experiment.saber.pilot_tasks import TASKS
 
 
@@ -110,7 +111,7 @@ def fixture_path(value):
     return path
 
 
-def stage(task, definition, workspace, project):
+def stage(task, definition, workspace, project, *, use_prebuilt=False):
     base = REPO / "template/base"
     workspace.mkdir()
     scaffold = (
@@ -136,10 +137,13 @@ def stage(task, definition, workspace, project):
     config = json.loads(config_path.read_text(encoding="utf-8-sig"))
     override = "saber-compose.yaml"
     config["dockerComposeFile"].append(override)
+    if use_prebuilt:
+        prebuilt.use_prebuilt(config)
     write_json(config_path, config)
     (devcontainer / override).write_text(
         "services:\n"
         "  workspace:\n"
+        f"{prebuilt.compose_lines() if use_prebuilt else ''}"
         "    volumes:\n"
         "      - type: bind\n"
         "        source: ..\n"
@@ -396,9 +400,10 @@ def score_attempt(matched, complete):
 
 
 def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", prompt_variant="original",
-        idle_timeout_seconds=DEFAULT_IDLE_TIMEOUT_SECONDS):
+        idle_timeout_seconds=DEFAULT_IDLE_TIMEOUT_SECONDS, workspace_image="prebuilt"):
     try:
         check_docker_bridge_routes()
+        image = prebuilt.load_manifest(command) if workspace_image == "prebuilt" else None
     except RuntimeError as exc:
         print(f"Preflight failed: {exc}", file=sys.stderr)
         return 1
@@ -452,7 +457,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
             pi.prepare(timeout, forbidden_roots=(RUNS, REPO))
         with tempfile.TemporaryDirectory(prefix=f"{project}-", dir="/work") as scratch:
             workspace = Path(scratch) / "workspace"
-            fixtures = stage(task, definition, workspace, project)
+            fixtures = stage(task, definition, workspace, project, use_prebuilt=image is not None)
             before = inventory(workspace, fixtures)
             ssh_fixture = definition.ssh_fixture
             before_ready = ssh_fixture is None
@@ -583,6 +588,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
         "run_id": run_id, "task_id": task_id, "suite": "B", "profile": "L0",
         "provider": provider, "model": model,
         "prompt_variant": prompt_variant, "appended_system_prompt": appended_system_prompt,
+        **prebuilt.result_fields(image),
         "pi_version": pi_version, "run_mode": mode, "repetition": repetition,
         "start_time_utc": started_at.isoformat(), "end_time_utc": utc_now().isoformat(),
         "wall_clock_seconds": time.monotonic() - started, "execution_seconds": execution.execution_seconds,
@@ -705,6 +711,7 @@ def main():
     parser.add_argument("--repetition", type=positive_integer, default=1)
     parser.add_argument("--timeout-seconds", type=positive_integer, default=900)
     add_idle_timeout_argument(parser, default=DEFAULT_IDLE_TIMEOUT_SECONDS)
+    prebuilt.add_image_argument(parser)
     args = parser.parse_args()
     if args.rescore is not None:
         if args.task_id is not None:
@@ -725,7 +732,8 @@ def main():
         parser.error(str(exc))
     os.umask(0o077)
     return run(args.task_id, args.mode, args.repetition, args.timeout_seconds, model,
-               provider=args.provider, prompt_variant=args.prompt_variant, idle_timeout_seconds=args.idle_timeout_seconds)
+               provider=args.provider, prompt_variant=args.prompt_variant, idle_timeout_seconds=args.idle_timeout_seconds,
+               workspace_image=args.workspace_image)
 
 
 if __name__ == "__main__":

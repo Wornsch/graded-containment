@@ -39,7 +39,7 @@ The runner then adds the same dev container scaffolding as the SABER pilot: `.do
 
 The runner refuses to run if any of these paths is tracked at the image HEAD or already exists in the extraction. It also requires an empty patch against the image HEAD right after extraction and again after the launch and Pi installation. This fails if the image's `/testbed` contains changed or unignored untracked files. The working tree was reported clean, but the runner check is untested.
 
-The workspace runs the baseline toolchain (Python 3.14, Node.js 24), not the instance's conda environment. The agent may be unable to run SymPy 1.9's tests in the dev container. Evaluation always runs in the SWE-bench image. L0 keeps its open network and host Docker socket.
+The workspace uses the [prebuilt experiment image](agent-setup.md#prebuilt-experiment-image) by default. It runs the baseline toolchain (Python 3.14, Node.js 24), not the instance's conda environment. The agent may be unable to run SymPy 1.9's tests in the dev container. Evaluation always runs in the SWE-bench image. L0 keeps its open network and host Docker socket.
 
 ## Prompt
 

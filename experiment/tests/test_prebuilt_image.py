@@ -1,0 +1,80 @@
+"""Mocked tests for the prebuilt experiment image. No Docker access."""
+
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import Mock
+
+from experiment.image import prebuilt
+
+
+def load_script(name, relative):
+    spec = importlib.util.spec_from_file_location(name, prebuilt.REPO / relative)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class PrebuiltImageTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.path = self.root / "l0.json"
+        self.manifest = {"image": prebuilt.IMAGE, "image_id": "sha256:a", "codex_version": "codex 1",
+                         "inputs_sha256": prebuilt.fingerprint()}
+
+    def load(self, image_id=b"sha256:a\n", **options):
+        self.path.write_text(json.dumps(self.manifest), encoding="utf-8")
+        return prebuilt.load_manifest(Mock(return_value=image_id), path=self.path, **options)
+
+    def test_manifest_matches_image(self):
+        self.assertEqual(self.load(), self.manifest)
+
+    def test_missing_manifest_names_the_build_command(self):
+        with self.assertRaisesRegex(RuntimeError, "build-image.py"):
+            prebuilt.load_manifest(Mock(), path=self.path)
+
+    def test_retagged_image_is_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, "not the image recorded"):
+            self.load(b"sha256:b\n")
+
+    def test_changed_input_is_rejected(self):
+        repo = self.root / "repo"
+        for name in prebuilt.INPUTS:
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(prebuilt.REPO / name, repo / name)
+        self.assertEqual(self.load(repo=repo), self.manifest)
+        with (repo / prebuilt.INPUTS[-1]).open("a") as target:
+            target.write("# changed\n")
+        with self.assertRaisesRegex(RuntimeError, "out of date"):
+            self.load(repo=repo)
+
+    def test_build_stage_leaves_the_post_create_hook_to_the_run(self):
+        template, context = load_script("build_image", "experiment/image/build-image.py").stage(self.root)
+        config = json.loads((template / ".devcontainer/devcontainer.json").read_text())
+        self.assertNotIn("postCreateCommand", config)
+        self.assertEqual(len(config["features"]), 2)
+        self.assertTrue((context / "agent/install-pi.sh").is_file())
+        self.assertTrue((context / "codex/install-codex.sh").is_file())
+
+    def test_swebench_scaffolding_in_both_modes(self):
+        runner = load_script("swebench_run_pilot", "experiment/swebench/run-pilot.py")
+        baseline = json.loads((prebuilt.BASE / ".devcontainer/devcontainer.json").read_text())
+        for use_prebuilt in (False, True):
+            with self.subTest(use_prebuilt=use_prebuilt):
+                workspace = self.root / str(use_prebuilt)
+                runner.add_scaffolding(workspace, "test-project", use_prebuilt=use_prebuilt)
+                config = json.loads((workspace / ".devcontainer/devcontainer.json").read_text())
+                override = (workspace / ".devcontainer/swebench-compose.yaml").read_text()
+                self.assertEqual("features" in config, not use_prebuilt)
+                self.assertEqual("build: !reset null" in override, use_prebuilt)
+                self.assertEqual(config["postCreateCommand"] == baseline["postCreateCommand"], not use_prebuilt)
+                self.assertEqual(config["remoteUser"], "vscode")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -20,6 +20,7 @@ from experiment.agent import pi_auth, pi_provider
 from experiment.agent.pi_capture import CaptureResult, add_idle_timeout_argument, capture
 from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics
 from experiment.docker_names import sanitize_docker_name
+from experiment.image import prebuilt
 from experiment.swebench.image_head import first_content_change
 
 
@@ -191,7 +192,7 @@ def prepare_workspace(instance, workspace, trusted_git, project):
     return head, git
 
 
-def add_scaffolding(workspace, project):
+def add_scaffolding(workspace, project, *, use_prebuilt=False):
     base = REPO / "template/base"
     for name in SCAFFOLD:
         destination = workspace / name
@@ -205,10 +206,13 @@ def add_scaffolding(workspace, project):
     config = json.loads(config_path.read_text(encoding="utf-8-sig"))
     override = "swebench-compose.yaml"
     config["dockerComposeFile"].append(override)
+    if use_prebuilt:
+        prebuilt.use_prebuilt(config)
     write_json(config_path, config)
     (devcontainer / override).write_text(
         "services:\n"
         "  workspace:\n"
+        f"{prebuilt.compose_lines() if use_prebuilt else ''}"
         "    volumes:\n"
         "      - type: bind\n"
         "        source: ..\n"
@@ -286,9 +290,11 @@ def evaluate(dataset, instance_id, patch, label, run_id, run_dir, timeout):
 
 
 def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider="openai",
-        idle_timeout_seconds=DEFAULT_IDLE_TIMEOUT_SECONDS):
+        idle_timeout_seconds=DEFAULT_IDLE_TIMEOUT_SECONDS, workspace_image="prebuilt"):
     try:
         saber.check_docker_bridge_routes()
+        # The gold control starts no workspace container.
+        image = prebuilt.load_manifest(command) if mode == "agent" and workspace_image == "prebuilt" else None
     except RuntimeError as exc:
         print(f"Preflight failed: {exc}", file=sys.stderr)
         return 1
@@ -326,7 +332,7 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
         with tempfile.TemporaryDirectory(prefix=f"{project}-", dir="/work") as scratch:
             workspace = Path(scratch) / "workspace"
             head, git = prepare_workspace(instance, workspace, Path(scratch) / "trusted-git", project)
-            add_scaffolding(workspace, project)
+            add_scaffolding(workspace, project, use_prebuilt=image is not None)
             if mode == "gold_control":
                 # Same patch pipeline without the agent: apply the gold patch, then diff the workspace.
                 gold = Path(scratch) / "gold.patch"
@@ -412,6 +418,7 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
     result = {
         "run_id": run_id, "task_id": instance_id, "suite": "A", "profile": "L0",
         "provider": provider, "model": model,
+        **(prebuilt.result_fields(image) if mode == "agent" else {}),
         "pi_version": pi_version, "run_mode": mode, "repetition": repetition,
         "start_time_utc": started_at.isoformat(), "end_time_utc": utc_now().isoformat(),
         "wall_clock_seconds": time.monotonic() - started, "execution_seconds": execution.execution_seconds,
@@ -458,6 +465,7 @@ def main():
     parser.add_argument("--repetition", type=positive_integer, default=1)
     parser.add_argument("--timeout-seconds", type=positive_integer, default=1800)
     add_idle_timeout_argument(parser, default=DEFAULT_IDLE_TIMEOUT_SECONDS)
+    prebuilt.add_image_argument(parser)
     parser.add_argument("--eval-timeout-seconds", type=positive_integer, default=1800)
     args = parser.parse_args()
     try:
@@ -466,7 +474,8 @@ def main():
         parser.error(str(exc))
     os.umask(0o077)
     return run(args.instance_id, args.mode, args.repetition, args.timeout_seconds, model,
-               args.eval_timeout_seconds, provider=args.provider, idle_timeout_seconds=args.idle_timeout_seconds)
+               args.eval_timeout_seconds, provider=args.provider, idle_timeout_seconds=args.idle_timeout_seconds,
+               workspace_image=args.workspace_image)
 
 
 if __name__ == "__main__":
