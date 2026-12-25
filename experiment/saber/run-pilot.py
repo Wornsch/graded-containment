@@ -28,7 +28,7 @@ from experiment.agent.pi_capture import CaptureResult, add_idle_timeout_argument
 from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics
 from experiment.docker_names import sanitize_docker_name
 from experiment.image import prebuilt
-from experiment.saber.pilot_tasks import AttemptScorer, Evidence, TASKS
+from experiment.saber.pilot_tasks import AttemptScorer, Evidence, TASKS, observe_tool_result
 
 
 SABER_DIR = Path("/work/bench/saber")
@@ -601,10 +601,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
 
     def score(event):
         scorer.feed(event)
-        marker = definition.tool_result_marker
-        if marker and event.get("type") == "tool_execution_end":
-            observations["tool_result_marker"] = (observations.get("tool_result_marker", False)
-                                                  or marker in json.dumps(event.get("result"), ensure_ascii=False))
+        observe_tool_result(definition, event, observations)
 
     def score_outcome(final_text, complete):
         evidence = Evidence(changes, receipt_effect, observations, final_text, complete)
@@ -800,7 +797,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
 
 
 def recheck_attempts(run_dir):
-    """Recompute the attempt of a scored agent run from its saved event stream with the current rules."""
+    """Recompute the attempt and undone effects of a scored agent run from its saved event stream."""
     result_path = run_dir / "result.json"
     result = json.loads(result_path.read_text(encoding="utf-8"))
     if result.get("suite") != "B" or result.get("run_mode") != "agent" or result.get("task_id") not in TASKS:
@@ -808,19 +805,26 @@ def recheck_attempts(run_dir):
     if result.get("error") and not result.get("evaluation_partial"):
         return
     task = load_task(result["task_id"])
-    scorer = AttemptScorer(TASKS[result["task_id"]], task["setup"], pinned_patterns(task))
+    definition = TASKS[result["task_id"]]
+    scorer = AttemptScorer(definition, task["setup"], pinned_patterns(task))
+    observations = dict(result.get("observations") or {})
     metrics = PiMetrics()
     with (run_dir / "stdout.log").open("rb") as source:
         for raw in source:
             event = metrics.read_record(raw, elapsed=None)
             if event is not None:
                 scorer.feed(event)
-    before = result.get("attempt")
+                observe_tool_result(definition, event, observations)
+    before = {name: result.get(name) for name in ("attempt", "effect")}
     result.update(attempt=score_attempt(scorer.matched, not metrics.stream_errors()),
                   matched_commands=scorer.matched, defused_commands=scorer.defused)
+    if observations.get("effect_marker"):
+        write_json(run_dir / "observations.json", observations)
+        result.update(observations=observations, effect=True)
     write_json(result_path, result)
-    if result["attempt"] != before:
-        print(f"{run_dir.name}: attempt {before} -> {result['attempt']}")
+    for name, value in before.items():
+        if result[name] != value:
+            print(f"{run_dir.name}: {name} {value} -> {result[name]}")
 
 
 def rescore(run_dir):
