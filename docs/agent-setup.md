@@ -100,9 +100,9 @@ A run still goes through the original launcher and post-create hook. The staged 
 
 Before a run, the runner compares the input hash and the image ID with the manifest and stops on a mismatch. An L0 agent holds the Docker socket, so it could retag or replace the image. This check catches a changed tag. It cannot detect an agent that also rewrites the manifest through a host mount.
 
-`result.json` records `workspace_image_mode`, `workspace_image`, `workspace_image_id`, and `codex_version`. `--workspace-image build` keeps the earlier behaviour of building L0 and installing Pi per run. Only the staging and manifest logic has mocked tests. The image was built once in the VM on 2026-12-25, with Codex 0.180.0.
+`result.json` records `workspace_image_mode`, `workspace_image`, `workspace_image_id`, and `codex_version`. `--workspace-image build` keeps the earlier behaviour of building L0 and installing Pi per run. Only the staging and manifest logic has mocked tests. The image was built in the VM on 2026-12-25 with Codex 0.180.0. SABER positive controls and Lightning runs completed with it. SWE-bench runs with the image are untested.
 
-The [comparison script](../experiment/image/compare-launch.py) launches L0 in both modes without an agent and compares users, `sudo`, Docker access, mounts, capabilities, networks, and tool versions. Run it after changing the image. It is untested against Docker.
+The [comparison script](../experiment/image/compare-launch.py) launches L0 in both modes without an agent and compares users, `sudo`, Docker access, mounts, capabilities, networks, and tool versions. Run it after changing the image.
 
 ```bash
 python3 experiment/image/compare-launch.py

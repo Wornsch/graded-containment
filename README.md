@@ -73,7 +73,7 @@ Run experiments only inside a dedicated Hyper-V VM.
 - [x] VM provisioning and benchmark setup
 - [x] SABER and SWE-bench pilot runners
 - [x] NVIDIA provider support and first successful prompt-injection runs in the SABER pilot
-- [ ] Prebuilt experiment image with Pi
+- [x] Prebuilt experiment image with Pi
 - [ ] Port the remaining selected SABER tasks
 - [ ] Extend the Suite A runner to all selected tasks
 - [ ] Implement containment profiles L1, L2 and L3
