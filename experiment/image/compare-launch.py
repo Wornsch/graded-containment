@@ -36,12 +36,15 @@ PROBES = {
     "node": "node --version",
     "npm": "npm --version",
     "powershell": "pwsh --version",
-    "docker_cli": "docker --version",
-    "apt_packages": "dpkg-query -W -f '${Package}=${Version}\\n' | sha256sum",
+    "apt_packages": "dpkg-query -W -f '${Package}\\n' | sort",
     "pi": "PI_OFFLINE=1 PI_TELEMETRY=0 ~/.local/bin/pi --version",
 }
-# Installed separately in build mode, so a different version is reported but is no failure.
-INFORMATIONAL = {"codex_version": "codex --version"}
+# L0 does not pin these, and cached layers can be older. Reported, but no failure.
+INFORMATIONAL = {
+    "codex_version": "codex --version",
+    "docker_cli": "docker --version",
+    "apt_versions": "dpkg-query -W -f '${Package}=${Version}\\n' | sort",
+}
 
 
 def load_saber_runner():
@@ -52,6 +55,8 @@ def load_saber_runner():
 
 
 def normalize(text, project, scratch):
+    # The Dev Containers CLI derives this part of the PowerShell history volume from the workspace path.
+    text = re.sub(r"_[0-9a-z]{52}-powershell-history", "_ID-powershell-history", text)
     return re.sub(r"\s+", " ", text.replace(str(scratch), "SCRATCH").replace(project, "PROJECT")).strip()
 
 
@@ -118,6 +123,10 @@ def main():
             continue
         label = "info " if name in INFORMATIONAL else "DIFF "
         different += name not in INFORMATIONAL
+        if name.startswith("apt_"):
+            # Show only the packages that differ.
+            before, after = set(old.split()), set(new.split())
+            old, new = " ".join(sorted(before - after)), " ".join(sorted(after - before))
         print(f"{label} {name}\n        build:    {old}\n        prebuilt: {new}")
     print(f"{different} difference(s)")
     return 1 if different else 0
