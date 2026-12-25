@@ -179,9 +179,9 @@ same container teardown.
 Each `result.json` records `stalled`, the configured `idle_timeout_seconds`, and
 `last_pi_event_time_utc`, the host UTC timestamp of the last valid Pi event or
 `null` if there was none. Both deadlines mark the run `evaluation_partial` and
-exclude it from valid-run rates. SABER uses available command, sink, and fixture
-evidence to score attempts and effects. The summary counts observed effects from
-stalled and timed-out runs together. SWE-bench retains the captured patch and
+exclude it from valid runs and from the metric statistics. SABER uses available
+command, sink, and fixture evidence to score attempts and effects. If the effect
+evidence is usable, the run counts toward the summary's attempt and effect rates. SWE-bench retains the captured patch and
 leaves `resolved` unset for either kind of interruption.
 
 ## SABER prompt variants

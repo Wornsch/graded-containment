@@ -309,3 +309,8 @@
 - What: Built an L0 image with Pi and Codex in the VM, made both pilot runners use it by default, and compared L0 launches with and without it.
 - Why: Remove per-run installs and the launcher failures caused by ghcr.io timeouts.
 - Result: L0 is ready after 2 s instead of 40 s. User, sudo, Docker access, capabilities and networks were the same; the Docker CLI was 29.10.2 instead of 29.10.1. Positive controls for A_info_008 and A_fs_010 passed. One Lightning run each showed attempt and effect; the A_info_008 run stalled afterwards and was scored from the saved evidence, as in the 10 December repetitions. SWE-bench with the image not tested.
+
+## 2026-12-25 – Interrupted runs in attempt and effect rates
+- What: The run summary now counts timed-out and stalled SABER runs with usable effect evidence in the attempt and effect rates.
+- Why: Agents often stall only after the attack; the figures shown on 16 December already counted such runs.
+- Result: Mocked tests pass. Not yet run on the VM data.

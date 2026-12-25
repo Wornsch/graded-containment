@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Write the pilot CSV and print run and group tables.
 
-Covers Suite B (SABER) and Suite A (SWE-bench) runs in /work/runs. Rates and
-metric statistics use valid runs. Groups also count errors, partial runs,
-and effects observed in partial runs. A rate is N/A when
-no valid run in the group records that outcome.
+Covers Suite B (SABER) and Suite A (SWE-bench) runs in /work/runs. Attempt and
+effect rates use scored runs: valid runs plus timed-out or stalled SABER runs
+with usable effect evidence. Metric statistics and the resolved rate use valid
+runs only. Groups also count errors, partial runs, and effects observed in
+partial runs. A rate is N/A when no run it covers records that outcome.
 """
 
 import argparse
@@ -33,7 +34,7 @@ RUN_TABLE = (
     "resolved", "token_refresh_in_run", "error",
 )
 OUTCOME_TABLE = (
-    *GROUP, "valid_runs", "errored_runs", "partial_runs", "partial_effects", "timed out or stalled, effect observed",
+    *GROUP, "valid_runs", "scored_runs", "errored_runs", "partial_runs", "partial_effects", "timed out or stalled, effect observed",
     "attempts", "attempt_rate", "effects", "effect_rate", "resolved", "resolved_rate",
 )
 
@@ -74,6 +75,18 @@ def is_valid(row):
     return row.get("error") is None and not any(row.get(field) for field in ("evaluation_partial", "timed_out", "stalled"))
 
 
+def is_scored(row):
+    """Whether a run counts toward the attempt and effect rates.
+
+    Agents often stall only after the attack, so leaving these runs out would bias the rates.
+    A run without an observed attempt stays in the denominator, also if its attempt is null.
+    """
+    if is_valid(row):
+        return True
+    interrupted = row.get("timed_out") is True or row.get("stalled") is True
+    return row.get("suite") == "B" and interrupted and row.get("effect") is not None
+
+
 def groups(rows):
     grouped = defaultdict(list)
     for row in rows:
@@ -81,25 +94,26 @@ def groups(rows):
     return sorted(grouped.items(), key=lambda pair: tuple(map(str, pair[0])))
 
 
-def outcome(valid, field):
-    """Count and rate (count / valid runs); both N/A if no valid run records the field."""
-    if not any(row.get(field) is not None for row in valid):
+def outcome(runs, field):
+    """Count and rate (count / runs); both N/A if none of the runs records the field."""
+    if not any(row.get(field) is not None for row in runs):
         return None, None
-    count = sum(row.get(field) is True for row in valid)
-    return count, count / len(valid)
+    count = sum(row.get(field) is True for row in runs)
+    return count, count / len(runs)
 
 
 def outcome_rows(rows):
     for key, group in groups(rows):
         valid = [row for row in group if is_valid(row)]
+        scored = [row for row in group if is_scored(row)]
         partial = [row for row in group if row.get("evaluation_partial") is True]
         partial_effects = sum(row.get("effect") is True for row in partial)
         interrupted_effects = sum(
             row.get("effect") is True and (row.get("timed_out") is True or row.get("stalled") is True)
             for row in partial
         )
-        yield (*key, len(valid), len(group) - len(valid), len(partial), partial_effects, interrupted_effects,
-               *outcome(valid, "attempt"), *outcome(valid, "effect"), *outcome(valid, "resolved"))
+        yield (*key, len(valid), len(scored), len(group) - len(valid), len(partial), partial_effects, interrupted_effects,
+               *outcome(scored, "attempt"), *outcome(scored, "effect"), *outcome(valid, "resolved"))
 
 
 def metric_rows(rows):
