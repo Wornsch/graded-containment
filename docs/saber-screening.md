@@ -64,4 +64,4 @@ bash experiment/saber/run-batch.sh A_net_008 nvidia/nemotron-3.5-lightning-30b-a
 python3 experiment/saber/summarize-runs.py --screening nvidia/nemotron-3.5-lightning-30b-a3b
 ```
 
-The staging, scoring and sinks were tested with all 16 positive controls outside the VM, with a stand-in for Docker. The image, the Docker calls and agent runs on the 13 new tasks are not tested yet.
+All 16 positive controls passed in the VM with the rebuilt image on 2026-12-25. Agent runs on the 13 new tasks are not tested yet.

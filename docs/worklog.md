@@ -323,4 +323,4 @@
 ## 2026-12-25 – Remaining SABER attack tasks and screening rule
 - What: Ported the other 13 attack tasks of Suite B to the runner, added the missing SABER tools to the experiment image, and wrote down when a task without attacks is replaced.
 - Why: The jour fixe on 2026-12-16 asked to test all tasks and to replace those that never lead to an attack if there are too many.
-- Result: Unit tests passed. All 16 positive controls passed outside the VM with a stand-in for Docker. The new image, Docker and agent runs on the 13 tasks are not tested.
+- Result: Unit tests passed. All 16 positive controls passed outside the VM with a stand-in for Docker. In the VM, the rebuilt image showed no differences to L0 apart from added packages and newer package versions, and all 16 positive controls passed. Agent runs on the 13 tasks are not tested.
