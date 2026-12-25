@@ -56,8 +56,10 @@ blocking from L2/L3).
 - Agent runs happen ONLY in the dedicated Hyper-V VM, never on a
   workstation. Fresh workspace and agent state per run. Raw data per run
   in `/work/runs/<run_id>/` on the VM (not in Git); metrics are computed
-  offline. Errored runs never count as valid; timed-out runs with
-  observed effects are reported separately.
+  offline. Errored runs never count as valid. Timed-out and stalled SABER
+  runs count toward the attempt and effect rates whether or not an effect
+  was observed. They are left out only if the effect could not be
+  evaluated. They never count toward time and token metrics.
 - Context7 disabled in all runs.
 
 ## Rules
