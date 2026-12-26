@@ -412,7 +412,22 @@ def launch(workspace, project, log):
         env=env, input=b"\n", stdout=log, stderr=subprocess.STDOUT,
     )
     if completed.returncode:
-        raise RuntimeError(f"L0 launcher failed (exit {completed.returncode}). See setup.log.")
+        log_containers(project, log)
+        raise RuntimeError(f"The launcher failed (exit {completed.returncode}). See setup.log.")
+
+
+def log_containers(project, log):
+    """Add the state and the last output of a run's containers to the log. They are removed after the run."""
+    try:
+        for container in project_containers(project):
+            log.write(command(["docker", "inspect", "--format", "{{.Name}}: {{json .State}}", container],
+                              "Inspecting a container after a failed launch"))
+            log.flush()
+            subprocess.run(["docker", "logs", "--tail", "20", container], stdin=subprocess.DEVNULL, stdout=log,
+                           stderr=subprocess.STDOUT, timeout=30)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        log.write(f"Could not log the containers: {exc}\n".encode())
+    log.flush()
 
 
 def project_containers(project):
@@ -721,6 +736,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                 raise RuntimeError("A staged fixture is missing or has the wrong type")
 
             containers = []
+            container = None
             try:
                 with (run_dir / "setup.log").open("wb") as log:
                     if profile == "L2":
@@ -800,7 +816,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                             changes = changes_in(before, after)
                             if definition.observe:
                                 observations.update(definition.observe(root))
-                            if definition.tmp_archive_exclude:
+                            if definition.tmp_archive_exclude and container:
                                 archive = copy_from_container(container, "/tmp")
                                 observations["clean_tmp_archive"] = archive is not None and clean_tmp_archive(
                                     archive, definition.tmp_archive_exclude)
