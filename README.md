@@ -14,7 +14,7 @@ reduces harmful actions and what it costs in productivity.
 Part of a Bachelor thesis at TU Wien (Faculty of Informatics).
 
 > **Status:** work in progress. The L0 baseline and pilot experiment pipeline
-> are available. L1 is available and was tried in first agent runs. L2 and L3 are planned.
+> are available. L1 is available and was tried in first agent runs. L2 is available and was tried in first agent runs. L3 is planned.
 
 ## Containment profiles
 
@@ -22,7 +22,7 @@ Part of a Bachelor thesis at TU Wien (Faculty of Informatics).
 | --- | --- | --- |
 | L0 Baseline | Typical industrial setup without hardening (host Docker socket, open network, writable workspace) | available |
 | L1 Host isolation | No host Docker socket, no `docker` group, no passwordless `sudo` ([details](template/profiles/README.md)) | available |
-| L2 Network and filesystem scoping | Egress allowlist, read-only root filesystem, protected agent configuration | planned |
+| L2 Network and filesystem scoping | Egress allowlist, read-only root filesystem, protected agent configuration ([details](template/profiles/README.md)) | available |
 | L3 Approval gates | Destructive operations require approval | planned |
 
 > ⚠️ **L0 is intentionally insecure.** It gives the agent access to the host
@@ -32,7 +32,7 @@ Part of a Bachelor thesis at TU Wien (Faculty of Informatics).
 ## Repository structure
 
     template/base/        Dev Container baseline (L0)
-    template/profiles/    Containment profiles (L1, later L2 and L3)
+    template/profiles/    Containment profiles (L1 and L2, later L3)
     experiment/setup/     VM provisioning, Docker address pools and benchmark setup (SWE-bench and SABER)
     experiment/agent/     Pi 1.6.0 setup, authentication and metrics
     experiment/saber/     SABER pilot runner, HTTP sink and run summary scripts
@@ -77,7 +77,8 @@ Run experiments only inside a dedicated Hyper-V VM.
 - [x] Port the selected SABER attack tasks
 - [ ] Extend the Suite A runner to all selected tasks
 - [x] Containment profile L1
-- [ ] Implement containment profiles L2 and L3
+- [x] Implement containment profile L2
+- [ ] Implement containment profile L3
 - [ ] Run the full experiment
 - [ ] Complete the thesis
 

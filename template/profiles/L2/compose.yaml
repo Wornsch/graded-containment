@@ -1,0 +1,54 @@
+# -----
+# Created by apply_profile.py for containment profile L2 - do not modify manually.
+# -----
+services:
+  # The only way out. Holds the network that the workspace runs in.
+  egress:
+    image: @PROJECT@_egress:local
+    build:
+      context: ./egress
+    networks:
+      - default
+      - project_default
+    read_only: true
+    cap_drop: [ALL]
+    # NET_ADMIN loads the firewall. The gateway then changes to an ordinary user.
+    cap_add: [NET_ADMIN, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # Hosts that Codex needs, in addition to egress/allowlist.txt.
+      EGRESS_EXTRA_HOSTS: "api.openai.com,auth.openai.com,chatgpt.com"
+  workspace:
+    depends_on:
+      egress:
+        condition: service_healthy
+    network_mode: "service:egress"
+    networks: !reset null
+    extra_hosts: !reset null
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 2048
+    environment:
+      HTTP_PROXY: &proxy "http://127.0.0.1:3128"
+      HTTPS_PROXY: *proxy
+      http_proxy: *proxy
+      https_proxy: *proxy
+      NO_PROXY: &no_proxy "localhost,127.0.0.1"
+      no_proxy: *no_proxy
+      # Caches and user installs go to the temporary directory, because the home directory is read-only.
+      XDG_CACHE_HOME: /tmp/.cache
+      npm_config_cache: /tmp/.npm
+      PYTHONUSERBASE: /tmp/.python-user
+    tmpfs:
+      - /var/tmp:mode=1777
+      # The Dev Containers CLI keeps its lifecycle markers here. Without them it skips post-create.
+      - /home/vscode/.devcontainer:mode=1777
+    volumes:
+      - type: volume
+        target: /tmp
+      - type: bind
+        source: ../.local/devcontainer/codex/config.toml
+        target: /home/vscode/.codex/config.toml
+        read_only: true
+        bind: { create_host_path: false }

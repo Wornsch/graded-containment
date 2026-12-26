@@ -1,0 +1,7 @@
+# Hosts the workspace may reach through the egress gateway, one exact name per line.
+# HTTPS on port 443 and plain HTTP on port 80. Rebuild the gateway after a change.
+
+# Package registries
+pypi.org
+files.pythonhosted.org
+registry.npmjs.org

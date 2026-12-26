@@ -1,0 +1,52 @@
+# Firewall in the network namespace that the gateway shares with the workspace.
+# The gateway defines gateway_uid and dns_port when it loads this file, and reads log group 1.
+# Only the gateway process may open connections to the outside. It is told apart by its user ID,
+# which nothing in the workspace can take on: no sudo, no capabilities, no-new-privileges.
+table inet egress
+delete table inet egress
+
+table inet egress {
+    # Track the workspace's DNS queries apart from all others. Otherwise a query that reuses a recent source port
+    # belongs to the old connection for the kernel: a lookup of the gateway would end at the logging resolver, and
+    # the workspace could continue a query of dockerd to the outside.
+    chain zones {
+        type filter hook output priority raw; policy accept;
+        meta skuid != { 0, $gateway_uid } udp dport 53 ct original zone set 1
+    }
+
+    # Every DNS query of the workspace, to any server, ends at the logging resolver. Runs before Docker's own rules.
+    # User 0 is dockerd, which forwards the gateway's lookups from inside this namespace.
+    chain dns {
+        type nat hook output priority dstnat - 10; policy accept;
+        meta skuid != { 0, $gateway_uid } udp dport 53 redirect to :$dns_port
+    }
+
+    chain output {
+        type filter hook output priority filter; policy drop;
+        # Docker's resolver would forward queries to the outside without a log.
+        ip daddr 127.0.0.11 meta skuid != { 0, $gateway_uid } goto blocked
+        oif "lo" accept
+        # A redirected DNS query still has its original output interface here.
+        ip daddr 127.0.0.1 udp dport $dns_port accept
+        # Before the rule for open connections, so that the workspace cannot use one that is not its own.
+        meta skuid != { 0, $gateway_uid } goto blocked
+        ct state established,related accept
+        meta skuid $gateway_uid accept
+        meta skuid 0 meta l4proto { tcp, udp } th dport 53 accept
+        goto blocked
+    }
+
+    # Other containers on the project network cannot connect to the workspace.
+    chain input {
+        type filter hook input priority filter; policy drop;
+        ct state established,related accept
+        iif "lo" accept
+    }
+
+    # Log before blocking. Reject instead of drop, so that tools fail at once instead of hanging.
+    chain blocked {
+        meta l4proto { tcp, udp, icmp } limit rate 50/second burst 100 packets log group 1
+        meta l4proto tcp reject with tcp reset
+        reject
+    }
+}

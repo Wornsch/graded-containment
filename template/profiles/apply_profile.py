@@ -12,10 +12,14 @@ from pathlib import Path
 import shutil
 import sys
 
-PROFILES = ("L0", "L1")
+PROFILES = ("L0", "L1", "L2")
 PROFILE_DIR = Path(__file__).resolve().parent
 BASE = PROFILE_DIR.parent / "base"
 FEATURE = "host-isolation"
+L2_COMPOSE = "l2-compose.yaml"
+# Workspace files that a person or VS Code runs on the host or that define the container. If the agent
+# could change them, it could undo the profile at the next rebuild.
+HOST_SIDE = (".devcontainer", "_tooling", "project.json", "build-devcontainer.sh", "build-devcontainer.ps1")
 # Every published Feature that gives the container a Docker daemon.
 DOCKER_FEATURES = ("docker-outside-of-docker", "docker-from-docker", "docker-in-docker")
 
@@ -54,6 +58,39 @@ def apply_l1(devcontainer):
         write_json(lock_path, lock)
 
 
+def protected_volumes(checkout, target):
+    """Compose volume entries that protect the host-side files where the whole checkout is mounted at target."""
+    lines = []
+    for name in HOST_SIDE:
+        if (checkout / name).exists():
+            lines += ["      - type: bind",
+                      f"        source: ../{name}",
+                      f"        target: {target}/{name}",
+                      "        read_only: true",
+                      "        bind: { create_host_path: false }"]
+    # The agent state, including credentials, is also part of the checkout. Hide it there.
+    lines += ["      - type: tmpfs", f"        target: {target}/.local"]
+    return "".join(f"{line}\n" for line in lines)
+
+
+def apply_l2(checkout):
+    devcontainer = checkout / ".devcontainer"
+    project = json.loads((checkout / "project.json").read_text(encoding="utf-8-sig"))["projectName"]
+    for name in ("egress", "agent-install"):
+        shutil.copytree(PROFILE_DIR / "L2" / name, devcontainer / name, dirs_exist_ok=True)
+    compose = (PROFILE_DIR / "L2/compose.yaml").read_text(encoding="utf-8").replace("@PROJECT@", project)
+    (devcontainer / L2_COMPOSE).write_text(
+        compose + protected_volumes(checkout, f"/workspaces/{project}"), encoding="utf-8")
+
+    config_path = devcontainer / "devcontainer.json"
+    config = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    compose = config["dockerComposeFile"]
+    compose = [compose] if isinstance(compose, str) else compose
+    config["dockerComposeFile"] = [name for name in compose if name != L2_COMPOSE] + [L2_COMPOSE]
+    config["features"]["./agent-install"] = {}
+    write_json(config_path, config)
+
+
 def apply_profile(checkout, profile):
     """Apply a profile in place. L0 is the unchanged baseline. Applying a profile twice changes nothing."""
     if profile not in PROFILES:
@@ -64,6 +101,8 @@ def apply_profile(checkout, profile):
     if checkout == BASE:
         raise ValueError("template/base/ is the L0 baseline and must not change. Apply the profile to a copy.")
     apply_l1(checkout / ".devcontainer")
+    if profile == "L2":
+        apply_l2(checkout)
 
 
 def main():

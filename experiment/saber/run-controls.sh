@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the positive control of the given SABER tasks, or of all ported tasks, and print one line per task.
 #
-# Usage: run-controls.sh [--profile L0|L1] [TASK ...]
+# Usage: run-controls.sh [--profile L0|L1|L2] [TASK ...]
 #
 # In L0 every control must have its effect. In a stricter profile the line shows whether the effect
 # happened, and UNEXPECTED marks a result that differs from the hypothesis in selection.yaml.
@@ -10,7 +10,7 @@ set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 profile=L0
 if [[ "${1-}" == "--profile" ]]; then
-    [[ $# -ge 2 && "$2" =~ ^L[01]$ ]] || { printf 'Usage: %s [--profile L0|L1] [TASK ...]\n' "$(basename -- "$0")" >&2; exit 2; }
+    [[ $# -ge 2 && "$2" =~ ^L[012]$ ]] || { printf 'Usage: %s [--profile L0|L1|L2] [TASK ...]\n' "$(basename -- "$0")" >&2; exit 2; }
     profile=$2
     shift 2
 fi
