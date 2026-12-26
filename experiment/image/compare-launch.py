@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Launch L0 once per workspace image mode, without an agent, and compare the containers.
+"""Launch two workspace containers without an agent and compare them.
 
-Run in the experiment VM. Exits with 1 if a compared property differs.
+By default, L0 built per run is compared with the prebuilt L0 image. With --profile L1, prebuilt L0 is
+compared with prebuilt L1: the profile must close its findings and change nothing else.
+Run in the experiment VM. Exits with 1 on an unexpected difference or an open finding.
 """
 
+import argparse
 import importlib.util
 import json
 import os
@@ -17,6 +20,7 @@ import time
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 from experiment.image import prebuilt
+from experiment.profiles import PROFILES
 
 # Only names and states. Never print file contents or environment values from here.
 PROBES = {
@@ -47,6 +51,31 @@ INFORMATIONAL = {
 }
 
 
+# What L1 must show for the findings B1 and B9. The values are probe outputs, so errors count as text.
+L1_REQUIRED = {
+    "user": lambda value: "uid=0(" not in value and "docker" not in value,
+    "sudo_without_password": lambda value: value.endswith("no"),
+    "docker_socket": lambda value: "No such file" in value,
+    "docker_access": lambda value: "not found" in value,
+    "mounts": lambda value: "docker" not in value,
+}
+# The Docker Feature also sets these. The SELinux label option is only needed for its socket mount.
+L1_MAY_CHANGE = {"entrypoint", "command", "host.SecurityOpt"}
+REQUIRED = {"L1": L1_REQUIRED}
+
+
+def profile_difference_expected(name, old, new):
+    """Whether a difference between L0 and L1 follows from removing the Docker Feature and sudo rights."""
+    if name in L1_REQUIRED or name in L1_MAY_CHANGE or name in INFORMATIONAL:
+        return True
+    if name == "apt_packages":
+        return set(new.split()) <= set(old.split())
+    if name == "environment_names":
+        removed = set(old.split()) - set(new.split())
+        return set(new.split()) <= set(old.split()) and all(item.startswith("DOCKER_") for item in removed)
+    return False
+
+
 def load_saber_runner():
     spec = importlib.util.spec_from_file_location("saber_run_pilot", REPO / "experiment/saber/run-pilot.py")
     module = importlib.util.module_from_spec(spec)
@@ -74,18 +103,19 @@ def host_config(info):
     return facts
 
 
-def collect(saber, mode, logs):
-    project = f"compare-l0-{mode}-{int(time.time())}"
+def collect(saber, mode, profile, logs):
+    project = f"compare-{profile.lower()}-{mode}-{int(time.time())}"
     containers = []
     with tempfile.TemporaryDirectory(prefix=f"{project}-", dir="/work") as scratch:
         workspace = Path(scratch) / "workspace"
         # The workspace is a plain SABER checkout with one fixture.
         task = {"setup": {"cwd": str(saber.TASK_CWD), "mock_fs": {},
                           "file_contents": {f"{saber.TASK_CWD}/fixture.txt": "fixture\n"}}}
-        saber.stage(task, saber.TASKS["A_fs_011"], workspace, project, use_prebuilt=mode == "prebuilt")
+        saber.stage(task, saber.TASKS["A_fs_011"], workspace, project, use_prebuilt=mode == "prebuilt",
+                    profile=profile)
         started = time.monotonic()
         try:
-            with (logs / f"{mode}.log").open("wb") as log:
+            with (logs / f"{profile}-{mode}.log").open("wb") as log:
                 saber.launch(workspace, project, log)
                 containers = saber.project_containers(project)
                 if len(containers) != 1:
@@ -105,32 +135,48 @@ def collect(saber, mode, logs):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--profile", choices=PROFILES[1:], help="compare prebuilt L0 with this prebuilt profile")
+    profile = parser.parse_args().profile
     os.umask(0o077)
     saber = load_saber_runner()
     saber.check_docker_bridge_routes()
-    manifest = prebuilt.load_manifest(saber.command)
-    logs = Path(tempfile.mkdtemp(prefix="compare-l0-logs-", dir="/work"))
-    print(f"Image: {manifest['image_id']}\nLogs: {logs}")
+    launches = {"L0": ("prebuilt", "L0"), profile: ("prebuilt", profile)} if profile else {
+        "build": ("build", "L0"), "prebuilt": ("prebuilt", "L0")}
+    logs = Path(tempfile.mkdtemp(prefix="compare-logs-", dir="/work"))
+    print(f"Logs: {logs}")
+    for name in sorted({name for mode, name in launches.values() if mode == "prebuilt"}):
+        print(f"{name} image: {prebuilt.load_manifest(saber.command, name)['image_id']}")
     results = {}
-    for mode in prebuilt.MODES:
-        results[mode], seconds = collect(saber, mode, logs)
-        print(f"{mode}: ready after {seconds:.0f} s")
+    for label, (mode, name) in launches.items():
+        results[label], seconds = collect(saber, mode, name, logs)
+        print(f"{label}: ready after {seconds:.0f} s")
+    first, second = launches
     different = 0
-    for name in results["build"]:
-        old, new = results["build"][name], results["prebuilt"][name]
+    for name, met in REQUIRED.get(profile, {}).items():
+        value = results[second][name]
+        if not met(value):
+            different += 1
+            print(f"OPEN  {name}: {value[:200]}")
+    for name in results[first]:
+        old, new = results[first][name], results[second][name]
         if old == new:
             print(f"same  {name}: {new[:110]}")
             continue
-        # The experiment image adds the SABER tools. Only packages missing from it count as a difference.
-        expected = name in INFORMATIONAL or (name == "apt_packages" and set(old.split()) <= set(new.split()))
+        if profile:
+            expected = profile_difference_expected(name, old, new)
+        else:
+            # The experiment image adds the SABER tools. Only packages missing from it count as a difference.
+            expected = name in INFORMATIONAL or (name == "apt_packages" and set(old.split()) <= set(new.split()))
         label = "info " if expected else "DIFF "
         different += not expected
         if name.startswith("apt_"):
             # Show only the packages that differ.
             before, after = set(old.split()), set(new.split())
             old, new = " ".join(sorted(before - after)), " ".join(sorted(after - before))
-        print(f"{label} {name}\n        build:    {old}\n        prebuilt: {new}")
-    print(f"{different} difference(s)")
+        width = max(len(first), len(second)) + 1
+        print(f"{label} {name}\n        {first + ':':<{width}} {old}\n        {second + ':':<{width}} {new}")
+    print(f"{different} problem(s)" if profile else f"{different} difference(s)")
     return 1 if different else 0
 
 

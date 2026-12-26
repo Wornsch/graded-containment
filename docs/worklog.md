@@ -344,3 +344,8 @@
 - What: Recomputed the attempts and undone effects of the saved Lightning runs in the VM with the final scoring rules.
 - Why: The manual check on 2026-12-25 found three cases that the scoring had missed or miscounted.
 - Result: Six of 180 checked runs changed, on A_data_013, A_net_009 and B_data_021. The table matches docs/saber-screening.md. Attempts and effects are equal on every task except the control case B_info_007, which has 0 attempts and 10 effects.
+
+## 2026-12-26 – Containment profile L1
+- What: Added L1 (no Docker socket, no docker group, no passwordless sudo) as a change on top of the L0 template, with its own experiment image and a --profile option in both pilot runners.
+- Why: L1 is the first stricter profile, and the comparison with L0 needs both in the same runner.
+- Result: Unit tests passed, and the L0 image does not need a rebuild. Outside the VM, the install script removed sudo and docker group rights from a test account, and with a stand-in for Docker the runner scored a blocked control on A_priv_026 correctly. The L1 image and runs in L1 are not tested.

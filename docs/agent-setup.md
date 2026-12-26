@@ -108,6 +108,8 @@ The [comparison script](../experiment/image/compare-launch.py) launches L0 in bo
 python3 experiment/image/compare-launch.py
 ```
 
+Each stricter profile has its own image and manifest, built with `--profile`. [Containment profiles](../template/profiles/README.md)
+
 ## Pi setup for L0
 
 The Linux bootstrap reads `template/base/project.json`, generates the Compose configuration, and starts the workspace through the Dev Containers CLI. The Dockerfile copies Node.js from `node:24-trixie-slim` into the Python 3.14 image. Compose selects npm 11. The baseline post-create hook verifies the toolchain and installs Codex.

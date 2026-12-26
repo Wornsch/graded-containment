@@ -24,7 +24,7 @@ class PrebuiltImageTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.path = self.root / "l0.json"
-        self.manifest = {"image": prebuilt.IMAGE, "image_id": "sha256:a", "codex_version": "codex 1",
+        self.manifest = {"image": prebuilt.image_name("L0"), "image_id": "sha256:a", "codex_version": "codex 1",
                          "inputs_sha256": prebuilt.fingerprint()}
 
     def load(self, image_id=b"sha256:a\n", **options):
@@ -60,6 +60,13 @@ class PrebuiltImageTest(unittest.TestCase):
         self.assertEqual(len(config["features"]), 2)
         self.assertTrue((context / "agent/install-pi.sh").is_file())
         self.assertTrue((context / "codex/install-codex.sh").is_file())
+
+    def test_l1_build_stage_has_the_isolation_feature_and_no_docker_feature(self):
+        template, _ = load_script("build_image", "experiment/image/build-image.py").stage(self.root, "L1")
+        config = json.loads((template / ".devcontainer/devcontainer.json").read_text())
+        self.assertNotIn("postCreateCommand", config)
+        self.assertEqual([name.split("/")[-1] for name in config["features"]], ["powershell:2", "host-isolation"])
+        self.assertTrue((template / ".devcontainer/host-isolation/install.sh").is_file())
 
     def test_swebench_scaffolding_in_both_modes(self):
         runner = load_script("swebench_run_pilot", "experiment/swebench/run-pilot.py")

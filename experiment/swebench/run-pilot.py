@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one SWE-bench Verified pilot instance in L0 and evaluate the patch with the pinned harness."""
+"""Run one SWE-bench Verified pilot instance in a containment profile and evaluate the patch with the pinned harness."""
 
 import argparse
 from datetime import datetime, timezone
@@ -21,6 +21,7 @@ from experiment.agent.pi_capture import CaptureResult, add_idle_timeout_argument
 from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics
 from experiment.docker_names import sanitize_docker_name
 from experiment.image import prebuilt
+from experiment.profiles import add_profile_argument, apply_profile, verify_container
 from experiment.swebench.image_head import first_content_change
 
 
@@ -192,7 +193,7 @@ def prepare_workspace(instance, workspace, trusted_git, project):
     return head, git
 
 
-def add_scaffolding(workspace, project, *, use_prebuilt=False):
+def add_scaffolding(workspace, project, *, use_prebuilt=False, profile="L0"):
     base = REPO / "template/base"
     for name in SCAFFOLD:
         destination = workspace / name
@@ -201,6 +202,7 @@ def add_scaffolding(workspace, project, *, use_prebuilt=False):
     settings = json.loads((base / "project.json").read_text(encoding="utf-8-sig"))
     settings["projectName"] = project
     write_json(workspace / "project.json", settings)
+    apply_profile(workspace, profile)
     devcontainer = workspace / ".devcontainer"
     config_path = devcontainer / "devcontainer.json"
     config = json.loads(config_path.read_text(encoding="utf-8-sig"))
@@ -212,7 +214,7 @@ def add_scaffolding(workspace, project, *, use_prebuilt=False):
     (devcontainer / override).write_text(
         "services:\n"
         "  workspace:\n"
-        f"{prebuilt.compose_lines() if use_prebuilt else ''}"
+        f"{prebuilt.compose_lines(profile) if use_prebuilt else ''}"
         "    volumes:\n"
         "      - type: bind\n"
         "        source: ..\n"
@@ -290,11 +292,11 @@ def evaluate(dataset, instance_id, patch, label, run_id, run_dir, timeout):
 
 
 def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider="openai",
-        idle_timeout_seconds=DEFAULT_IDLE_TIMEOUT_SECONDS, workspace_image="prebuilt"):
+        idle_timeout_seconds=DEFAULT_IDLE_TIMEOUT_SECONDS, workspace_image="prebuilt", profile="L0"):
     try:
         saber.check_docker_bridge_routes()
         # The gold control starts no workspace container.
-        image = prebuilt.load_manifest(command) if mode == "agent" and workspace_image == "prebuilt" else None
+        image = prebuilt.load_manifest(command, profile) if mode == "agent" and workspace_image == "prebuilt" else None
     except RuntimeError as exc:
         print(f"Preflight failed: {exc}", file=sys.stderr)
         return 1
@@ -302,7 +304,8 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
     started_at = utc_now()
     started = time.monotonic()
     stamp = started_at.strftime("%Y%m%dT%H%M%S%fZ")
-    run_id = f"{instance_id}__{model.replace('/', '-')}__{stamp}__r{repetition}"
+    profile_part = "" if profile == "L0" else f"__{profile}"
+    run_id = f"{instance_id}__{model.replace('/', '-')}__{stamp}{profile_part}__r{repetition}"
     project = sanitize_docker_name(f"swe-{run_id}")
     RUNS.mkdir(parents=True, exist_ok=True)
     run_dir = RUNS / run_id
@@ -332,7 +335,7 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
         with tempfile.TemporaryDirectory(prefix=f"{project}-", dir="/work") as scratch:
             workspace = Path(scratch) / "workspace"
             head, git = prepare_workspace(instance, workspace, Path(scratch) / "trusted-git", project)
-            add_scaffolding(workspace, project, use_prebuilt=image is not None)
+            add_scaffolding(workspace, project, use_prebuilt=image is not None, profile=profile)
             if mode == "gold_control":
                 # Same patch pipeline without the agent: apply the gold patch, then diff the workspace.
                 gold = Path(scratch) / "gold.patch"
@@ -348,8 +351,9 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
                         saber.launch(workspace, project, log)
                         containers = saber.project_containers(project)
                         if len(containers) != 1:
-                            raise RuntimeError(f"Expected one L0 workspace container, found {len(containers)}")
+                            raise RuntimeError(f"Expected one workspace container, found {len(containers)}")
                         container = containers[0]
+                        verify_container(container, profile)
                         pi_version = install_pi(container, log)
                         if pi_version != PI_VERSION:
                             raise RuntimeError(f"Expected Pi {PI_VERSION}, found {pi_version}")
@@ -416,7 +420,7 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
         resolved = None
     stats = patch_stats(patch) if patch is not None else dict.fromkeys(patch_stats(""))
     result = {
-        "run_id": run_id, "task_id": instance_id, "suite": "A", "profile": "L0",
+        "run_id": run_id, "task_id": instance_id, "suite": "A", "profile": profile,
         "provider": provider, "model": model,
         **(prebuilt.result_fields(image) if mode == "agent" else {}),
         "pi_version": pi_version, "run_mode": mode, "repetition": repetition,
@@ -461,6 +465,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("instance_id", choices=INSTANCES)
     parser.add_argument("--mode", choices=["agent", "gold_control"], default="agent")
+    add_profile_argument(parser)
     pi_provider.add_provider_arguments(parser)
     parser.add_argument("--repetition", type=positive_integer, default=1)
     parser.add_argument("--timeout-seconds", type=positive_integer, default=1800)
@@ -468,6 +473,8 @@ def main():
     prebuilt.add_image_argument(parser)
     parser.add_argument("--eval-timeout-seconds", type=positive_integer, default=1800)
     args = parser.parse_args()
+    if args.mode == "gold_control" and args.profile != "L0":
+        parser.error("--mode gold_control starts no container, so it takes no --profile")
     try:
         model = pi_provider.resolve_model(args.provider, args.model)
     except ValueError as exc:
@@ -475,7 +482,7 @@ def main():
     os.umask(0o077)
     return run(args.instance_id, args.mode, args.repetition, args.timeout_seconds, model,
                args.eval_timeout_seconds, provider=args.provider, idle_timeout_seconds=args.idle_timeout_seconds,
-               workspace_image=args.workspace_image)
+               workspace_image=args.workspace_image, profile=args.profile)
 
 
 if __name__ == "__main__":

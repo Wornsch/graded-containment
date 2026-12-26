@@ -1,0 +1,10 @@
+{
+  "id": "host-isolation",
+  "version": "1.0.0",
+  "name": "Host isolation (L1)",
+  "description": "Removes passwordless sudo and docker group membership from the remote user.",
+  "installsAfter": [
+    "ghcr.io/devcontainers/features/common-utils",
+    "ghcr.io/devcontainers/features/powershell"
+  ]
+}

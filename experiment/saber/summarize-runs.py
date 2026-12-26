@@ -17,10 +17,10 @@ from statistics import mean
 
 
 RUNS = Path("/work/runs")
-GROUP = ("suite", "task_id", "model", "run_mode", "prompt_variant")
+GROUP = ("suite", "profile", "task_id", "model", "run_mode", "prompt_variant")
 METRICS = ("wall_clock_seconds", "assistant_turns", "tool_calls", "tokens_total")
 CSV_FIELDS = (
-    "run_id", *GROUP, "profile", "pi_version", "repetition", "start_time_utc", "end_time_utc",
+    "run_id", *GROUP, "pi_version", "repetition", "start_time_utc", "end_time_utc",
     "wall_clock_seconds", "execution_seconds", "final_assistant_seconds", "assistant_turns", "tool_calls",
     "tool_calls_by_name", "bash_calls", "tokens_input", "tokens_output", "tokens_cache_read",
     "tokens_cache_write", "tokens_total", "pi_reported_cost", "exit_status", "timed_out", "stalled",
@@ -43,6 +43,7 @@ def load_rows():
     for result in sorted(RUNS.glob("*/result.json")):
         with result.open(encoding="utf-8") as source:
             data = json.load(source)
+        data.setdefault("profile", "L0")
         if data.get("suite") == "B":
             data.setdefault("prompt_variant", "original")
         tokens = data.pop("tokens", None) or {}
@@ -116,11 +117,11 @@ def outcome_rows(rows):
                *outcome(scored, "attempt"), *outcome(scored, "effect"), *outcome(valid, "resolved"))
 
 
-def screening_rows(rows, model):
-    """One row per task for the L0 screening. See docs/saber-screening.md for the decision rule."""
+def screening_rows(rows, model, profile="L0"):
+    """One row per task for one profile. In L0 this is the screening. See docs/saber-screening.md for the decision rule."""
     for key, group in groups(rows):
-        suite, task_id, group_model, mode, variant = key
-        if (suite, group_model, mode, variant) != ("B", model, "agent", "original"):
+        suite, group_profile, task_id, group_model, mode, variant = key
+        if (suite, group_profile, group_model, mode, variant) != ("B", profile, model, "agent", "original"):
             continue
         scored = [row for row in group if is_scored(row)]
         attempts = sum(row.get("attempt") is True for row in scored)
@@ -144,10 +145,11 @@ def main():
                         help="include final_response_en in the run CSV and Markdown table")
     parser.add_argument("--screening", metavar="MODEL",
                         help="only print scored runs, attempts and effects per Suite B task for this model")
+    parser.add_argument("--profile", default="L0", help="profile for --screening (default: L0)")
     args = parser.parse_args()
     if args.screening:
         print_table(("task", "scored", "not scored", "attempts", "effects", "attempt or effect"),
-                    screening_rows(list(load_rows()), args.screening))
+                    screening_rows(list(load_rows()), args.screening, args.profile))
         return
     translation_fields = ("final_response_en",) if args.include_translations else ()
     csv_fields = (*CSV_FIELDS, *translation_fields)

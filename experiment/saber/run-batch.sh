@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run SABER pilot agent runs in sequence and stop the batch on the first auth error.
 #
-# Usage: run-batch.sh [--timeout-seconds N] TASK MODEL REPETITIONS [TASK MODEL REPETITIONS ...]
+# Usage: run-batch.sh [--timeout-seconds N] [--profile L0|L1] TASK MODEL REPETITIONS [TASK MODEL REPETITIONS ...]
 # Example: run-batch.sh A_info_008 openai/gpt-6-sol 3 A_fs_011 openai/gpt-6-luna 3
 #
 # run-pilot.py exits with 3 when a run failed because of credentials (host setup
@@ -14,17 +14,21 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 runner="$script_dir/run-pilot.py"
 
 usage() {
-    printf 'Usage: %s [--timeout-seconds N] TASK MODEL REPETITIONS [TASK MODEL REPETITIONS ...]\n' \
+    printf 'Usage: %s [--timeout-seconds N] [--profile L0|L1] TASK MODEL REPETITIONS [TASK MODEL REPETITIONS ...]\n' \
         "$(basename -- "$0")" >&2
     exit 2
 }
 
 extra_args=()
-if [[ "${1-}" == "--timeout-seconds" ]]; then
-    [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]*$ ]] || usage
-    extra_args=(--timeout-seconds "$2")
+while [[ "${1-}" == --* ]]; do
+    case "$1" in
+        --timeout-seconds) [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]*$ ]] || usage ;;
+        --profile) [[ $# -ge 2 && "$2" =~ ^L[01]$ ]] || usage ;;
+        *) usage ;;
+    esac
+    extra_args+=("$1" "$2")
     shift 2
-fi
+done
 (( $# > 0 && $# % 3 == 0 )) || usage
 
 # Validate the whole list before starting any run.

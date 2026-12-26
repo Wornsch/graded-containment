@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and verify the prebuilt L0 experiment image. Run in the experiment VM as the VM user."""
+"""Build and verify the prebuilt experiment image of a profile. Run in the experiment VM as the VM user."""
 
 import argparse
 from datetime import datetime, timezone
@@ -15,8 +15,8 @@ import time
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 from experiment.image import prebuilt
+from experiment.profiles import add_profile_argument, apply_profile
 
-FEATURES_IMAGE = "graded-containment-experiment:l0-features"
 ATTEMPTS = 5
 RETRY_SECONDS = 20
 VERIFY = (
@@ -32,14 +32,15 @@ def output_of(args):
     return subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True).stdout.decode()
 
 
-def stage(root):
-    """Copy the L0 inputs. The post-create hook stays with the run, or it would run twice."""
+def stage(root, profile="L0"):
+    """Copy the L0 inputs and apply the profile. The post-create hook stays with the run, or it would run twice."""
     template = root / "template"
     for name in prebuilt.INPUTS:
         if name.startswith("template/base/"):
             target = template / name.removeprefix("template/base/")
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO / name, target)
+    apply_profile(template, profile)
     path = template / ".devcontainer/devcontainer.json"
     config = json.loads(path.read_text(encoding="utf-8-sig"))
     del config["postCreateCommand"]
@@ -54,10 +55,10 @@ def stage(root):
     return template, context
 
 
-def build_features(template, no_cache):
+def build_features(template, image, no_cache):
     env = {key: value for key, value in os.environ.items()
            if not key.startswith("COMPOSE_") and key not in ("CONTEXT7_API_KEY", "NVIDIA_API_KEY")}
-    args = ["devcontainer", "build", "--workspace-folder", str(template), "--image-name", FEATURES_IMAGE]
+    args = ["devcontainer", "build", "--workspace-folder", str(template), "--image-name", image]
     if no_cache:
         args.append("--no-cache")
     for attempt in range(1, ATTEMPTS + 1):
@@ -65,49 +66,54 @@ def build_features(template, no_cache):
         if subprocess.run(args, env=env, stdin=subprocess.DEVNULL).returncode == 0:
             return
         if attempt < ATTEMPTS:
-            print(f"L0 build failed (attempt {attempt} of {ATTEMPTS}). Retrying in {RETRY_SECONDS} s.",
+            print(f"Dev Container build failed (attempt {attempt} of {ATTEMPTS}). Retrying in {RETRY_SECONDS} s.",
                   file=sys.stderr)
             time.sleep(RETRY_SECONDS)
-    raise RuntimeError(f"L0 build failed {ATTEMPTS} times")
+    raise RuntimeError(f"Dev Container build failed {ATTEMPTS} times")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    add_profile_argument(parser)
     parser.add_argument("--no-cache", action="store_true", help="rebuild all layers")
     args = parser.parse_args()
     if os.getuid() != 1000:
         parser.error("run as the VM user with UID 1000, which matches vscode in the image")
 
-    inputs = prebuilt.fingerprint()
-    with tempfile.TemporaryDirectory(prefix="l0-image-", dir="/work") as scratch:
-        template, context = stage(Path(scratch))
-        build_features(template, args.no_cache)
+    profile = args.profile
+    image = prebuilt.image_name(profile)
+    features_image = f"graded-containment-experiment:{profile.lower()}-features"
+    inputs = prebuilt.fingerprint(profile=profile)
+    with tempfile.TemporaryDirectory(prefix=f"{profile.lower()}-image-", dir="/work") as scratch:
+        template, context = stage(Path(scratch), profile)
+        build_features(template, features_image, args.no_cache)
         subprocess.run(
             ["docker", "build", "--file", str(REPO / "experiment/image/Dockerfile"),
-             "--build-arg", f"BASE_IMAGE={FEATURES_IMAGE}", "--tag", prebuilt.IMAGE,
+             "--build-arg", f"BASE_IMAGE={features_image}", "--tag", image,
              *(["--no-cache"] if args.no_cache else []), str(context)],
             stdin=subprocess.DEVNULL, check=True,
         )
     # Without a network, this also shows that neither tool needs a download at launch.
     versions = output_of(["docker", "run", "--rm", "--network", "none", "--user", "vscode",
                           "--env", "HOME=/home/vscode", "--env", "CODEX_HOME=/home/vscode/.codex",
-                          prebuilt.IMAGE, "bash", "-c", VERIFY]).split("\n")
+                          image, "bash", "-c", VERIFY]).split("\n")
     pi_version, codex_version = versions[0].strip(), versions[1].strip()
     if pi_version != prebuilt.PI_VERSION or not codex_version:
         raise RuntimeError(f"Unexpected tool versions in the image: Pi {pi_version!r}, Codex {codex_version!r}")
 
     manifest = {
-        "image": prebuilt.IMAGE,
-        "image_id": output_of(["docker", "image", "inspect", "--format", "{{.Id}}", prebuilt.IMAGE]).strip(),
+        "image": image,
+        "image_id": output_of(["docker", "image", "inspect", "--format", "{{.Id}}", image]).strip(),
         "inputs_sha256": inputs,
         "pi_version": pi_version,
         "codex_version": codex_version,
         "built_at_utc": datetime.now(timezone.utc).isoformat(),
     }
-    prebuilt.MANIFEST.parent.mkdir(parents=True, exist_ok=True)
-    temporary = prebuilt.MANIFEST.with_suffix(".json.tmp")
+    path = prebuilt.manifest_path(profile)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    temporary.replace(prebuilt.MANIFEST)
+    temporary.replace(path)
     print(json.dumps(manifest, indent=2))
     return 0
 

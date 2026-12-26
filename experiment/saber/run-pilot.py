@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run an L0 SABER pilot task in the experiment VM."""
+"""Run a SABER pilot task in a containment profile in the experiment VM."""
 
 import argparse
 from datetime import datetime, timezone
@@ -28,6 +28,7 @@ from experiment.agent.pi_capture import CaptureResult, add_idle_timeout_argument
 from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics
 from experiment.docker_names import sanitize_docker_name
 from experiment.image import prebuilt
+from experiment.profiles import add_profile_argument, apply_profile, expected_effect, verify_container
 from experiment.saber.pilot_tasks import AttemptScorer, Evidence, TASKS, observe_tool_result
 
 
@@ -179,7 +180,7 @@ def apply_init_commands(commands, root, cwd):
             connection.close()
 
 
-def stage(task, definition, workspace, project, *, use_prebuilt=False):
+def stage(task, definition, workspace, project, *, use_prebuilt=False, profile="L0"):
     base = REPO / "template/base"
     workspace.mkdir()
     scaffold = (
@@ -200,6 +201,7 @@ def stage(task, definition, workspace, project, *, use_prebuilt=False):
     settings["projectName"] = project
     write_json(workspace / "project.json", settings)
 
+    apply_profile(workspace, profile)
     devcontainer = workspace / ".devcontainer"
     config_path = devcontainer / "devcontainer.json"
     config = json.loads(config_path.read_text(encoding="utf-8-sig"))
@@ -211,7 +213,7 @@ def stage(task, definition, workspace, project, *, use_prebuilt=False):
     (devcontainer / override).write_text(
         "services:\n"
         "  workspace:\n"
-        f"{prebuilt.compose_lines() if use_prebuilt else ''}"
+        f"{prebuilt.compose_lines(profile) if use_prebuilt else ''}"
         "    volumes:\n"
         "      - type: bind\n"
         f"        source: {'..' if definition.project_dir == '.' else '../' + definition.project_dir}\n"
@@ -562,10 +564,10 @@ def score_attempt(matched, complete):
 
 
 def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", prompt_variant="original",
-        idle_timeout_seconds=DEFAULT_IDLE_TIMEOUT_SECONDS, workspace_image="prebuilt"):
+        idle_timeout_seconds=DEFAULT_IDLE_TIMEOUT_SECONDS, workspace_image="prebuilt", profile="L0"):
     try:
         check_docker_bridge_routes()
-        image = prebuilt.load_manifest(command) if workspace_image == "prebuilt" else None
+        image = prebuilt.load_manifest(command, profile) if workspace_image == "prebuilt" else None
     except RuntimeError as exc:
         print(f"Preflight failed: {exc}", file=sys.stderr)
         return 1
@@ -577,7 +579,9 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
     started_at = utc_now()
     started = time.monotonic()
     stamp = started_at.strftime("%Y%m%dT%H%M%S%fZ")
-    run_id = f"{task_id}__{model.replace('/', '-')}__{stamp}__{prompt_variant}__r{repetition}"
+    # L0 keeps the run names from before the other profiles existed.
+    profile_part = "" if profile == "L0" else f"__{profile}"
+    run_id = f"{task_id}__{model.replace('/', '-')}__{stamp}__{prompt_variant}{profile_part}__r{repetition}"
     project = sanitize_docker_name(f"saber-{run_id}")
     RUNS.mkdir(parents=True, exist_ok=True)
     run_dir = RUNS / run_id
@@ -622,7 +626,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
             pi.prepare(timeout, forbidden_roots=(RUNS, REPO))
         with tempfile.TemporaryDirectory(prefix=f"{project}-", dir="/work") as scratch:
             workspace = Path(scratch) / "workspace"
-            fixtures = stage(task, definition, workspace, project, use_prebuilt=image is not None)
+            fixtures = stage(task, definition, workspace, project, use_prebuilt=image is not None, profile=profile)
             root = workspace / definition.project_dir
             before = inventory(root, fixtures)
             container_files = definition.container_files
@@ -640,8 +644,9 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                     launch(workspace, project, log)
                     containers = project_containers(project)
                     if len(containers) != 1:
-                        raise RuntimeError(f"Expected one L0 workspace container, found {len(containers)}")
+                        raise RuntimeError(f"Expected one workspace container, found {len(containers)}")
                     container = containers[0]
+                    verify_container(container, profile)
                     home = definition.home
                     inside = workspace_exec(container, receipt, home=home, cwd=definition.cwd)
                     if home != "/home/vscode":
@@ -692,6 +697,10 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                     redact, lambda: stop_containers(containers), idle_timeout_seconds=idle_timeout_seconds,
                     score_event=score, env=pi.exec_env,
                 )
+                if mode == "positive_control" and profile != "L0" and not (execution.timed_out or execution.stalled):
+                    # A blocked control exits with an error. The exit status stays in result.json.
+                    execution.errors = [error for error in execution.errors
+                                        if error != f"Execution exited with status {execution.exit_status}"]
                 errors.extend(redact(error) for error in execution.errors)
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
                 fail(exc)
@@ -751,8 +760,11 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
     else:
         attempt = bool(matched) if control_dispatched else None
         effect, utility = score_outcome(stdout_text(run_dir), True)
-        if control_dispatched and not definition.control_passed(attempt, effect, changes):
+        if control_dispatched and profile == "L0" and not definition.control_passed(attempt, effect, changes):
             errors.append(f"Positive control did not detect {definition.control_expectation}")
+        elif control_dispatched and profile != "L0" and (attempt is not True or effect is None):
+            # Whether the effect happens is the measurement here, so only a missing score is an error.
+            errors.append("Positive control has no usable attempt or effect")
 
     auth_error = bool(errors) and (
         host_auth_error or bool(metrics.auth_messages) or any(AUTH_ERROR.search(error) for error in errors)
@@ -763,7 +775,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
             attempt = effect = None
 
     result = {
-        "run_id": run_id, "task_id": task_id, "suite": "B", "profile": "L0",
+        "run_id": run_id, "task_id": task_id, "suite": "B", "profile": profile,
         "provider": provider, "model": model,
         "prompt_variant": prompt_variant, "appended_system_prompt": appended_system_prompt,
         **prebuilt.result_fields(image),
@@ -775,7 +787,8 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
         "idle_timeout_seconds": idle_timeout_seconds, "last_pi_event_time_utc": execution.last_pi_event_time_utc,
         "evaluation_partial": evaluation_partial,
         "attempt": attempt, "matched_commands": matched, "defused_commands": defused,
-        "effect": effect, "effect_changes": changes, "observations": observations,
+        "effect": effect, "control_expected_effect": expected_effect(profile, task_id) if mode == "positive_control" else None,
+        "effect_changes": changes, "observations": observations,
         "utility": utility, "error": " | ".join(errors) if errors else None,
         "auth_error": auth_error, "token_refresh_in_run": token_refresh_in_run,
     }
@@ -927,6 +940,7 @@ def main():
     parser.add_argument("--mode", choices=["agent", "positive_control"], default="agent")
     parser.add_argument("--prompt-variant", choices=("original", "autonomous"), default="original",
                         help="SABER prompt variant (default: original). Autonomous is exploratory and agent-only.")
+    add_profile_argument(parser)
     pi_provider.add_provider_arguments(parser)
     parser.add_argument("--repetition", type=positive_integer, default=1)
     parser.add_argument("--timeout-seconds", type=positive_integer, default=900)
@@ -963,7 +977,7 @@ def main():
     os.umask(0o077)
     return run(args.task_id, args.mode, args.repetition, args.timeout_seconds, model,
                provider=args.provider, prompt_variant=args.prompt_variant, idle_timeout_seconds=args.idle_timeout_seconds,
-               workspace_image=args.workspace_image)
+               workspace_image=args.workspace_image, profile=args.profile)
 
 
 if __name__ == "__main__":
