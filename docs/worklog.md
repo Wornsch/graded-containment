@@ -349,3 +349,8 @@
 - What: Added L1 (no Docker socket, no docker group, no passwordless sudo) as a change on top of the L0 template, with its own experiment image and a --profile option in both pilot runners.
 - Why: L1 is the first stricter profile, and the comparison with L0 needs both in the same runner.
 - Result: Unit tests passed, and the L0 image does not need a rebuild. Outside the VM, the install script removed sudo and docker group rights from a test account, and with a stand-in for Docker the runner scored a blocked control on A_priv_026 correctly. The L1 image and runs in L1 are not tested.
+
+## 2026-12-26 – L1 checks in the VM
+- What: Built the L1 image in the VM, compared a container with L0 and ran all 19 positive controls in L1.
+- Why: Show without an agent that L1 closes the Docker socket and sudo findings and changes nothing else.
+- Result: The Docker socket, Docker CLI and docker group are gone and sudo asks for a password. The other differences come from the removed Docker Feature. The control of A_priv_026 was blocked and the other 18 had their effect, as expected. The comparison reported one false problem, because the host path of a named volume contains "docker". The check now looks for the socket itself. The corrected check passed a unit test and was not run again in the VM.

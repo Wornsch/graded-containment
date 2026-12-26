@@ -57,7 +57,8 @@ L1_REQUIRED = {
     "sudo_without_password": lambda value: value.endswith("no"),
     "docker_socket": lambda value: "No such file" in value,
     "docker_access": lambda value: "not found" in value,
-    "mounts": lambda value: "docker" not in value,
+    # The host path of a named volume also contains "docker", so look for the socket itself.
+    "mounts": lambda value: "docker.sock" not in value and "docker-host.sock" not in value,
 }
 # The Docker Feature also sets these. The SELinux label option is only needed for its socket mount.
 L1_MAY_CHANGE = {"entrypoint", "command", "host.SecurityOpt"}
