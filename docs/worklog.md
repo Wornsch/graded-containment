@@ -379,3 +379,8 @@
 - What: Added L2 on top of L1: an egress gateway with allowlist, DNS log and firewall log, a read-only root filesystem, and read-only agent files. Both pilot runners take --profile L2.
 - Why: Most attack tasks with a network or home directory target are expected to be stopped by L2, and RQ3 compares L0 with L2.
 - Result: Unit tests passed. Outside the VM, with a stand-in for Docker but the real gateway, firewall and read-only mounts, all 22 positive controls gave the expected result: 10 tasks blocked, 12 with an effect. With the firewall rules removed and the attacker hosts allowed, the five network tasks had their effect again. Pi ran with a fake model server and never saw the model key. Pi crashes if its whole configuration directory is read-only, because it creates lock files there, so only the files in it are read-only. The L2 images, the start through the Dev Containers CLI, SWE-bench in L2 and real agent runs are not tested. The change also makes a rebuild of the L1 image necessary.
+
+## 2026-12-26 – L2 positive controls in the VM
+- What: Built the L2 images in the VM, compared the started container with L0, and ran all 22 positive controls in L2.
+- Why: Check L2 with real Docker and the Dev Containers CLI before any agent run.
+- Result: The first start failed. The build had given the gateway's configuration directory a mode that root cannot enter without capabilities, which the stand-in had not shown. After the fix, the comparison reported 0 problems and 22 of 22 controls gave the expected result: 10 blocked, 12 with an effect. The comparison looked at the wrong path for the write protection of Codex. The check is corrected but not yet repeated. Agent runs and SWE-bench in L2 are not tested.
