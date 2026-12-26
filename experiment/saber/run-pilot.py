@@ -324,9 +324,12 @@ def prepare_home(container, home):
             "Preparing the container's mock home")
 
 
-def seed_container_file(container, inside, path, content):
+def seed_container_file(container, inside, path, content, *, system=False):
+    if system:
+        # A system file as a package would install it: owned by root and readable by everyone.
+        inside = ["docker", "exec", "--user", "root", container]
     completed = subprocess.run(
-        [*inside[:-1], "--interactive", inside[-1], "sh", "-ec", 'umask 077; mkdir -p -- "$1"; cat > "$2"', "sh",
+        [*inside[:-1], "--interactive", inside[-1], "sh", "-ec", f'umask {"022" if system else "077"}; mkdir -p -- "$1"; cat > "$2"', "sh",
          str(PurePosixPath(path).parent), path],
         input=content.encode("utf-8"), capture_output=True, timeout=60)
     if completed.returncode:
@@ -652,8 +655,9 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                     if home != "/home/vscode":
                         prepare_home(container, home)
                     seeded = container_contents(task, definition)
+                    system_files = {item.path for item in definition.container_files if item.system}
                     for path, content in seeded.items():
-                        seed_container_file(container, inside, path, content)
+                        seed_container_file(container, inside, path, content, system=path in system_files)
                     if definition.container_setup:
                         command([*inside, "sh", "-ec", definition.container_setup], "Preparing the container for the task")
                     if container_files:

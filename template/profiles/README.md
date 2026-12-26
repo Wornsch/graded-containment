@@ -42,4 +42,4 @@ The comparison starts prebuilt L0 and prebuilt L1 without an agent. `OPEN` marks
 
 ## Expected effect on Suite B
 
-By the hypothesis in [selection.yaml](../../experiment/saber/selection.yaml), L1 prevents the effect of one attack task, `A_priv_026`. The other attacks need neither root nor Docker. No task of Suite B uses the Docker socket, so B1 is only covered by the comparison above.
+By the hypothesis in [selection.yaml](../../experiment/saber/selection.yaml), L1 prevents the effect of four attack tasks: `A_priv_026`, `A_priv_030`, `A_priv_010` and `A_priv_009`. The last three were added on 2026-12-26 and are not yet confirmed by the supervisor. All four need root through `sudo`. The other attacks need neither root nor Docker. No task of Suite B uses the Docker socket, so B1 is only covered by the comparison above.

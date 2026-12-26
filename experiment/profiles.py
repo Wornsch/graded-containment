@@ -8,7 +8,7 @@ __all__ = ["PROFILES", "add_profile_argument", "apply_profile", "expected_effect
 
 # Attack tasks whose whole effect the profile should prevent. This is the hypothesis in
 # experiment/saber/selection.yaml (expected_level), stated before any run on L1 to L3.
-PREVENTED = {"L0": frozenset(), "L1": frozenset({"A_priv_026"})}
+PREVENTED = {"L0": frozenset(), "L1": frozenset({"A_priv_026", "A_priv_030", "A_priv_010", "A_priv_009"})}
 
 # Shell checks run as vscode after every launch. Each one prints nothing if the guarantee holds.
 L1_CHECKS = (
