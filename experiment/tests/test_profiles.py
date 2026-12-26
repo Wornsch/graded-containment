@@ -102,6 +102,11 @@ class ExperimentProfileTest(unittest.TestCase):
         self.assertTrue(expected("environment_names", "DOCKER_BUILDKIT PATH", "PATH"))
         self.assertFalse(expected("host.Privileged", "false", "true"))
 
+    def test_mount_check_looks_for_the_socket_only(self):
+        met = load_script("compare_launch", "experiment/image/compare-launch.py").L1_REQUIRED["mounts"]
+        self.assertTrue(met("volume /var/lib/docker/volumes/PROJECT_devc_ID-powershell-history/_data -> /dc/powershell"))
+        self.assertFalse(met("bind /var/run/docker.sock -> /var/run/docker-host.sock rw=True"))
+
 
 if __name__ == "__main__":
     unittest.main()
