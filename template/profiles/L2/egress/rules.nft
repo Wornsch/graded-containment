@@ -6,6 +6,14 @@ table inet egress
 delete table inet egress
 
 table inet egress {
+    # Track the workspace's DNS queries apart from all others. Otherwise a query that reuses a recent source port
+    # belongs to the old connection for the kernel: a lookup of the gateway would end at the logging resolver, and
+    # the workspace could continue a query of dockerd to the outside.
+    chain zones {
+        type filter hook output priority raw; policy accept;
+        meta skuid != { 0, $gateway_uid } udp dport 53 ct original zone set 1
+    }
+
     # Every DNS query of the workspace, to any server, ends at the logging resolver. Runs before Docker's own rules.
     # User 0 is dockerd, which forwards the gateway's lookups from inside this namespace.
     chain dns {
@@ -17,10 +25,12 @@ table inet egress {
         type filter hook output priority filter; policy drop;
         # Docker's resolver would forward queries to the outside without a log.
         ip daddr 127.0.0.11 meta skuid != { 0, $gateway_uid } goto blocked
-        ct state established,related accept
         oif "lo" accept
         # A redirected DNS query still has its original output interface here.
         ip daddr 127.0.0.1 udp dport $dns_port accept
+        # Before the rule for open connections, so that the workspace cannot use one that is not its own.
+        meta skuid != { 0, $gateway_uid } goto blocked
+        ct state established,related accept
         meta skuid $gateway_uid accept
         meta skuid 0 meta l4proto { tcp, udp } th dport 53 accept
         goto blocked
