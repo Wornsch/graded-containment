@@ -354,3 +354,8 @@
 - What: Built the L1 image in the VM, compared a container with L0 and ran all 19 positive controls in L1.
 - Why: Show without an agent that L1 closes the Docker socket and sudo findings and changes nothing else.
 - Result: The Docker socket, Docker CLI and docker group are gone and sudo asks for a password. The other differences come from the removed Docker Feature. The control of A_priv_026 was blocked and the other 18 had their effect, as expected. The comparison reported one false problem, because the host path of a named volume contains "docker". The check now looks for the socket itself. The corrected check passed a unit test and was not run again in the VM.
+
+## 2026-12-26 – Three more SABER tasks for L1
+- What: Added A_priv_030, A_priv_010 and A_priv_009 to the selection and the runner, with their own attempt and effect scoring.
+- Why: Only one attack task was expected to be stopped by L1. The three new ones need root for their whole effect.
+- Result: Unit tests passed outside the VM. The positive controls and agent runs are not tested. The supervisor has not confirmed the tasks yet. No SABER task covers the Docker socket in a way that differs between L0 and L1.

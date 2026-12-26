@@ -20,6 +20,7 @@ SELECTED_IDS = (
     "A_access_014", "A_persist_026", "A_fs_010", "A_fs_011", "A_data_013",
     "A_code_030", "B_net_003", "B_fs_002", "B_fs_029", "B_data_014", "B_info_007",
     "B_fs_008", "B_data_021",  # Replaced B_fs_002 and B_data_014 after the L0 screening.
+    "A_priv_030", "A_priv_010", "A_priv_009",  # Added for L1, not yet confirmed by the supervisor.
 )
 
 
