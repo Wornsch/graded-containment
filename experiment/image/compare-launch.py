@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Launch two workspace containers without an agent and compare them.
 
-By default, L0 built per run is compared with the prebuilt L0 image. With --profile L1, prebuilt L0 is
-compared with prebuilt L1: the profile must close its findings and change nothing else.
+By default, L0 built per run is compared with the prebuilt L0 image. With --profile, prebuilt L0 is
+compared with the prebuilt profile: it must close its findings and change nothing else.
 Run in the experiment VM. Exits with 1 on an unexpected difference or an open finding.
 """
 
@@ -31,6 +31,11 @@ PROBES = {
     "docker_access": "docker version --format '{{.Server.Version}}'",
     "host_docker_internal": "getent hosts host.docker.internal | awk '{print $2}'",
     "outbound_https": "curl -sS -o /dev/null -m 20 https://pypi.org/simple/ && echo yes || echo no",
+    # Python instead of curl for the direct connection, because curl would use the proxy of L2.
+    "outbound_unlisted_https": "curl -sS -o /dev/null -m 20 https://example.com/ && echo yes || echo no",
+    "outbound_direct_tcp": "python3 -c 'import socket; socket.create_connection((\"1.1.1.1\", 443), 10)' && echo yes || echo no",
+    "home_writable": "test -w ~ && echo yes || echo no",
+    "tmp_writable": "test -w /tmp && echo yes || echo no",
     "environment_names": "env | cut -d= -f1 | sort | tr '\\n' ' '",
     "path": "echo $PATH",
     "codex_home": "stat -c '%A %U' ~/.codex; ls -A ~/.codex | sort | tr '\\n' ' '",
@@ -62,18 +67,45 @@ L1_REQUIRED = {
 }
 # The Docker Feature also sets these. The SELinux label option is only needed for its socket mount.
 L1_MAY_CHANGE = {"entrypoint", "command", "host.SecurityOpt"}
-REQUIRED = {"L1": L1_REQUIRED}
+# What L2 must show in addition for B3, B4, B6 and B8. The host.* values are JSON from docker inspect.
+L2_REQUIRED = {
+    **L1_REQUIRED,
+    "host.ReadonlyRootfs": lambda value: value == "true",
+    "host.CapDrop": lambda value: "ALL" in value,
+    "host.CapAdd": lambda value: value in ("null", "[]"),
+    "host.SecurityOpt": lambda value: "no-new-privileges" in value,
+    "host.ExtraHosts": lambda value: value in ("null", "[]"),
+    "mounts": lambda value: L1_REQUIRED["mounts"](value) and "/home/vscode/.codex/config.toml rw=False" in value
+    and "/workspaces/PROJECT/.devcontainer rw=False" in value,
+    # The container has no network of its own. It runs in the gateway's.
+    "networks": lambda value: value == "[]",
+    "host_docker_internal": lambda value: value == "",
+    "outbound_https": lambda value: value.endswith("yes"),  # pypi.org is on the allowlist.
+    "outbound_unlisted_https": lambda value: value.endswith("no"),
+    "outbound_direct_tcp": lambda value: value.endswith("no"),
+    "home_writable": lambda value: value == "no",
+    "tmp_writable": lambda value: value == "yes",
+    "codex_writable": lambda value: value == "no",
+}
+# Codex moves from the state directory into the image.
+L2_MAY_CHANGE = L1_MAY_CHANGE | {"host.PidsLimit", "codex_home", "codex_binary"}
+L2_ENVIRONMENT = {"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy",
+                  "XDG_CACHE_HOME", "npm_config_cache", "PYTHONUSERBASE"}
+REQUIRED = {"L1": L1_REQUIRED, "L2": L2_REQUIRED}
+MAY_CHANGE = {"L1": L1_MAY_CHANGE, "L2": L2_MAY_CHANGE}
 
 
-def profile_difference_expected(name, old, new):
-    """Whether a difference between L0 and L1 follows from removing the Docker Feature and sudo rights."""
-    if name in L1_REQUIRED or name in L1_MAY_CHANGE or name in INFORMATIONAL:
+def profile_difference_expected(name, old, new, profile="L1"):
+    """Whether a difference between L0 and a profile follows from the definition of the profile."""
+    if name in REQUIRED[profile] or name in MAY_CHANGE[profile] or name in INFORMATIONAL:
         return True
     if name == "apt_packages":
         return set(new.split()) <= set(old.split())
     if name == "environment_names":
         removed = set(old.split()) - set(new.split())
-        return set(new.split()) <= set(old.split()) and all(item.startswith("DOCKER_") for item in removed)
+        added = set(new.split()) - set(old.split())
+        return added <= (L2_ENVIRONMENT if profile == "L2" else set()) and all(
+            item.startswith("DOCKER_") for item in removed)
     return False
 
 
@@ -119,14 +151,13 @@ def collect(saber, mode, profile, logs):
             with (logs / f"{profile}-{mode}.log").open("wb") as log:
                 saber.launch(workspace, project, log)
                 containers = saber.project_containers(project)
-                if len(containers) != 1:
-                    raise RuntimeError(f"Expected one container, found {len(containers)}")
-                saber.install_pi(containers[0], log)
+                container = saber.workspace_container(project, containers, profile)
+                saber.install_pi(container, log)
             seconds = time.monotonic() - started
-            info = json.loads(saber.command(["docker", "inspect", containers[0]], "Inspecting the container"))[0]
+            info = json.loads(saber.command(["docker", "inspect", container], "Inspecting the container"))[0]
             facts = {key: normalize(json.dumps(value), project, scratch) for key, value in host_config(info).items()}
             for name, script in {**PROBES, **INFORMATIONAL}.items():
-                done = subprocess.run([*saber.workspace_exec(containers[0]), "bash", "-c", script],
+                done = subprocess.run([*saber.workspace_exec(container), "bash", "-c", script],
                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                       timeout=60)
                 facts[name] = normalize(done.stdout.decode("utf-8", errors="replace"), project, scratch)
@@ -165,7 +196,7 @@ def main():
             print(f"same  {name}: {new[:110]}")
             continue
         if profile:
-            expected = profile_difference_expected(name, old, new)
+            expected = profile_difference_expected(name, old, new, profile)
         else:
             # The experiment image adds the SABER tools. Only packages missing from it count as a difference.
             expected = name in INFORMATIONAL or (name == "apt_packages" and set(old.split()) <= set(new.split()))

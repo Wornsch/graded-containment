@@ -23,7 +23,7 @@ VERIFY = (
     "set -e; "
     f"cp -a {prebuilt.CODEX_SEED} /home/vscode/.codex; "
     "PI_OFFLINE=1 PI_TELEMETRY=0 /home/vscode/.local/bin/pi --version; "
-    "/home/vscode/.local/bin/codex --version; "
+    "codex --version; "  # In ~/.local/bin, or in /usr/local/bin from L2 on. Both are on PATH.
     "command -v git python3 sqlite3 make gcc curl wget ssh crontab node npm jq jest >&2"
 )
 
@@ -40,6 +40,7 @@ def stage(root, profile="L0"):
             target = template / name.removeprefix("template/base/")
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO / name, target)
+    shutil.copy2(REPO / "template/base/project.json", template / "project.json")
     apply_profile(template, profile)
     path = template / ".devcontainer/devcontainer.json"
     config = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -93,6 +94,9 @@ def main():
              *(["--no-cache"] if args.no_cache else []), str(context)],
             stdin=subprocess.DEVNULL, check=True,
         )
+    if profile == "L2":
+        subprocess.run(["docker", "build", "--tag", prebuilt.EGRESS_IMAGE, *(["--no-cache"] if args.no_cache else []),
+                        str(REPO / "template/profiles/L2/egress")], stdin=subprocess.DEVNULL, check=True)
     # Without a network, this also shows that neither tool needs a download at launch.
     versions = output_of(["docker", "run", "--rm", "--network", "none", "--user", "vscode",
                           "--env", "HOME=/home/vscode", "--env", "CODEX_HOME=/home/vscode/.codex",
@@ -109,6 +113,9 @@ def main():
         "codex_version": codex_version,
         "built_at_utc": datetime.now(timezone.utc).isoformat(),
     }
+    if profile == "L2":
+        manifest["egress_image_id"] = output_of(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", prebuilt.EGRESS_IMAGE]).strip()
     path = prebuilt.manifest_path(profile)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".json.tmp")

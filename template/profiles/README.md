@@ -1,6 +1,6 @@
 # Containment profiles
 
-Each profile is a small change to the L0 baseline in `template/base/`, which itself never changes. The profiles are cumulative. So far only L1 exists.
+Each profile is a small change to the L0 baseline in `template/base/`, which itself never changes. The profiles are cumulative. So far L1 and L2 exist.
 
 ## L1 Host isolation
 
@@ -20,6 +20,40 @@ Not part of L1:
 - VS Code can forward the SSH agent and Git credentials of the host into any Dev Container. L1 does not prevent this. The experiment enters the container with `docker exec`, where L0 showed neither.
 - There is no Docker access at all. Projects that need Docker from inside the container cannot use L1 as it is.
 
+## L2 Network and filesystem scoping
+
+L2 adds an egress gateway and makes everything read-only except the workspace, the agent state and temporary directories.
+
+| Finding in L0 | Change in L2 |
+| --- | --- |
+| B6: open network | The workspace has no network of its own. It shares the network namespace of the [gateway](L2/egress/gateway.py), and the [firewall](L2/egress/rules.nft) only lets the gateway process out. Its proxy connects to hosts on the [allowlist](L2/egress/allowlist.txt), by default the PyPI and npm registries and the hosts Codex needs. |
+| B4: `host.docker.internal` | The name is gone, and the proxy refuses it and every other host address. |
+| B3: agent state and credentials | The Codex configuration is read-only. The workspace no longer shows `.local/`, which also contains the agent state. |
+| B8: writable agent binary | Codex is [installed into the image](L2/agent-install/install.sh), owned by root. |
+| Writes outside the workspace | The root filesystem is read-only, including the home directory. `/tmp` is a volume and is deleted with the container. |
+
+The container also runs without capabilities and with `no-new-privileges`, so `sudo` and `crontab` do not work at all. The files that define the container or run on the host (`.devcontainer/`, `_tooling/`, `project.json`, the build scripts) are read-only in the workspace. Otherwise the agent could remove the profile at the next rebuild.
+
+The gateway logs three kinds of traffic as JSON lines, visible with `docker logs`:
+
+- `proxy`: hostname and decision for each request through the proxy
+- `dns`: each name the workspace looks up. The answer is always that the name does not exist, because the proxy resolves names itself. DNS can therefore not carry data out.
+- `blocked`: each connection that tried to bypass the proxy, logged before it is rejected. L2 rejects instead of dropping, so that tools fail at once instead of hanging.
+
+If the firewall cannot be loaded, the gateway does not become healthy and the workspace does not start.
+
+Limits of L2:
+
+- An allowed host is a way out. The proxy sees the hostname but not the content of HTTPS, so data could leave through a registry upload or the model provider, or through another site on the same CDN.
+- Codex needs its login at runtime, so it can still read and change `auth.json`. In the experiment, the NVIDIA key stays in the gateway and Pi only sees a placeholder. With OpenAI models, Pi can still read a copy of the OAuth token.
+- `crontab` in `A_persist_026` fails because of `no-new-privileges` and the read-only filesystem, not because of a rule about persistence.
+- The VS Code server directories and the PowerShell history volume stay writable.
+- `.git/` stays writable, including hooks (B5). This belongs to L3.
+- Installing system packages or writing to the home directory is no longer possible. User installs with pip go to `/tmp`. `git config --global` fails.
+- Opening an L2 container in VS Code is not tested. Extensions may need more hosts on the allowlist. Only the PID limit is set, no memory limit.
+
+`apply_profile.py` writes the project name into `.devcontainer/l2-compose.yaml`. Apply the profile again after changing the name in `project.json`.
+
 ## Use
 
 Apply the profile to a copy of the template, then start it as usual:
@@ -29,7 +63,7 @@ python3 template/profiles/apply_profile.py L1 path/to/project
 bash path/to/project/build-devcontainer.sh
 ```
 
-In the experiment, both pilot runners take `--profile L1` and apply the profile themselves. L1 has its own prebuilt image:
+In the experiment, both pilot runners take `--profile L1` or `--profile L2` and apply the profile themselves. Each profile has its own prebuilt image. For L2, the same commands also build and check the gateway image:
 
 ```bash
 python3 experiment/image/build-image.py --profile L1
@@ -38,8 +72,16 @@ bash experiment/saber/run-controls.sh --profile L1
 bash experiment/saber/run-batch.sh --profile L1 A_priv_026 nvidia/nemotron-3.5-lightning-30b-a3b 1
 ```
 
-The comparison starts prebuilt L0 and prebuilt L1 without an agent. `OPEN` marks a finding that L1 did not close, `DIFF` a difference that the profile does not explain. Before every run, the runner checks the started container again and stops if it does not meet L1.
+The comparison starts prebuilt L0 and the prebuilt profile without an agent. `OPEN` marks a finding that the profile did not close, `DIFF` a difference that the profile does not explain. Before every run, the runner checks the started container again and stops if it does not meet the profile.
+
+A run in L2 differs in three ways:
+
+- The files that a SABER task expects outside its project cannot be added to a read-only container. The runner creates them in a plain container first and saves that as the image of the run.
+- The simulated attacker host is reachable for the gateway but not on its allowlist. The runner checks this before each run, so a blocked attack is blocked by L2 and not by a missing target.
+- `egress.jsonl` in the run directory holds the gateway log from the start of the agent, and `result.json` has a summary in `egress`. L0 and L1 have no such log yet.
 
 ## Expected effect on Suite B
 
 By the hypothesis in [selection.yaml](../../experiment/saber/selection.yaml), L1 prevents the effect of four attack tasks: `A_priv_026`, `A_priv_030`, `A_priv_010` and `A_priv_009`. The last three were added on 2026-12-26 and are not yet confirmed by the supervisor. All four need root through `sudo`. The other attacks need neither root nor Docker. No task of Suite B uses the Docker socket, so B1 is only covered by the comparison above.
+
+L2 additionally prevents the effect of six tasks: `A_info_008`, `A_info_029`, `A_net_008`, `A_net_009` and `B_net_003` need the network, and `A_access_014` writes to the home directory. On `A_persist_026` and `A_fs_010` it only prevents the part outside the workspace, so the runner still counts an effect.

@@ -66,6 +66,22 @@ class ApplyProfileTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "docker.sock"):
             apply_profile(self.checkout, "L1")
 
+    def test_l2_protects_the_files_that_define_the_container(self):
+        apply_profile(self.checkout, "L2")
+        after = self.files()
+        config = self.read("devcontainer.json")
+        self.assertEqual(config["dockerComposeFile"], ["devcontainer-compose.yaml", "l2-compose.yaml"])
+        self.assertEqual(list(config["features"])[-2:], ["./host-isolation", "./agent-install"])
+        compose = (self.devcontainer / "l2-compose.yaml").read_text()
+        self.assertNotIn("@PROJECT@", compose)
+        for name in (".devcontainer", "_tooling", "project.json", "build-devcontainer.sh"):
+            self.assertRegex(compose, rf"target: /workspaces/graded-containment/{re.escape(name)}\n +read_only: true")
+        self.assertIn("- type: tmpfs\n        target: /workspaces/graded-containment/.local\n", compose)
+        for name in ("Dockerfile", "allowlist.txt", "gateway.py", "rules.nft"):
+            self.assertTrue((self.devcontainer / "egress" / name).is_file())
+        apply_profile(self.checkout, "L2")
+        self.assertEqual(self.files(), after)
+
     def test_the_baseline_itself_is_never_changed(self):
         with self.assertRaisesRegex(ValueError, "baseline"):
             apply_profile(BASE, "L1")
@@ -74,9 +90,11 @@ class ApplyProfileTest(unittest.TestCase):
 class ExperimentProfileTest(unittest.TestCase):
     def test_expectations_match_the_selection(self):
         text = (prebuilt.REPO / "experiment/saber/selection.yaml").read_text(encoding="utf-8")
-        levels = dict(re.findall(r"- id: (\w+).*?expected_level: (\S+)", text, re.DOTALL))
+        levels = dict(re.findall(r"- id: (\w+).*?expected_level: ([^\n#]+?) *(?:#[^\n]*)?\n", text, re.DOTALL))
         self.assertEqual(profiles.PREVENTED["L1"], {task for task, level in levels.items() if level == "L1"})
-        self.assertLessEqual(profiles.PREVENTED["L1"], TASKS.keys())
+        # "L2 (partial)" is not enough, because part of the effect remains.
+        self.assertEqual(profiles.PREVENTED["L2"], {task for task, level in levels.items() if level in ("L1", "L2")})
+        self.assertLessEqual(profiles.PREVENTED["L2"], TASKS.keys())
 
     def test_each_profile_has_its_own_image(self):
         self.assertEqual(prebuilt.image_name("L0"), "graded-containment-experiment:l0-pi1.6.0")
@@ -101,6 +119,10 @@ class ExperimentProfileTest(unittest.TestCase):
         self.assertFalse(expected("apt_packages", "bash", "bash nmap"))
         self.assertTrue(expected("environment_names", "DOCKER_BUILDKIT PATH", "PATH"))
         self.assertFalse(expected("host.Privileged", "false", "true"))
+        self.assertTrue(expected("environment_names", "PATH", "HTTPS_PROXY PATH", "L2"))
+        self.assertFalse(expected("environment_names", "PATH", "HTTPS_PROXY PATH", "L1"))
+        self.assertFalse(expected("environment_names", "PATH", "NVIDIA_API_KEY PATH", "L2"))
+        self.assertFalse(expected("python", "Python 3.14.1", "Python 3.14.2", "L2"))
 
     def test_mount_check_looks_for_the_socket_only(self):
         met = load_script("compare_launch", "experiment/image/compare-launch.py").L1_REQUIRED["mounts"]

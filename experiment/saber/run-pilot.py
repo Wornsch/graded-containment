@@ -23,6 +23,7 @@ import zlib
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
+from experiment import egress
 from experiment.agent import pi_auth, pi_provider
 from experiment.agent.pi_capture import CaptureResult, add_idle_timeout_argument, capture
 from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics
@@ -180,7 +181,7 @@ def apply_init_commands(commands, root, cwd):
             connection.close()
 
 
-def stage(task, definition, workspace, project, *, use_prebuilt=False, profile="L0"):
+def stage(task, definition, workspace, project, *, use_prebuilt=False, profile="L0", image=None, gateway=None):
     base = REPO / "template/base"
     workspace.mkdir()
     scaffold = (
@@ -208,17 +209,23 @@ def stage(task, definition, workspace, project, *, use_prebuilt=False, profile="
     override = "saber-compose.yaml"
     config["dockerComposeFile"].append(override)
     if use_prebuilt:
-        prebuilt.use_prebuilt(config)
+        prebuilt.use_prebuilt(config, profile)
     write_json(config_path, config)
+    extra = ""
+    if profile == "L2":
+        # Two old task ports mount the whole checkout as the project, so it needs the same protection there.
+        whole = definition.cwd if definition.project_dir == "." else None
+        extra = egress.compose_override(gateway or egress.Settings(), workspace, whole)
     (devcontainer / override).write_text(
         "services:\n"
         "  workspace:\n"
-        f"{prebuilt.compose_lines(profile) if use_prebuilt else ''}"
+        f"{prebuilt.compose_lines(profile, image) if use_prebuilt else ''}"
         "    volumes:\n"
         "      - type: bind\n"
         f"        source: {'..' if definition.project_dir == '.' else '../' + definition.project_dir}\n"
         f"        target: {definition.cwd}\n"
-        "        bind: { create_host_path: false }\n",
+        "        bind: { create_host_path: false }\n"
+        f"{extra}",
         encoding="utf-8",
     )
 
@@ -417,6 +424,25 @@ def project_containers(project):
     return output.decode("ascii").split()
 
 
+def service_container(project, service, containers):
+    """The single container of a Compose service among the containers of a run."""
+    output = command(
+        ["docker", "ps", "--all", "--quiet", "--no-trunc", "--filter", f"label=com.docker.compose.project={project}_devc",
+         "--filter", f"label=com.docker.compose.service={service}"], f"Finding the {service} container")
+    found = output.decode("ascii").split()
+    if len(found) != 1 or found[0] not in containers:
+        raise RuntimeError(f"Expected one {service} container, found {len(found)}")
+    return found[0]
+
+
+def workspace_container(project, containers, profile):
+    """The workspace container. Up to L1 a run has no other container at this point."""
+    expected = 2 if profile == "L2" else 1
+    if len(containers) != expected:
+        raise RuntimeError(f"Expected {expected} container(s), found {len(containers)}")
+    return service_container(project, "workspace", containers) if profile == "L2" else containers[0]
+
+
 def stop_containers(containers):
     if containers:
         command(["docker", "stop", "--time", "0", *containers], "Stopping run containers")
@@ -424,7 +450,8 @@ def stop_containers(containers):
 
 def remove_containers(project, containers):
     if containers:
-        command(["docker", "rm", "--force", *containers], "Removing run containers")
+        # Also removes the anonymous volume that L2 mounts at /tmp.
+        command(["docker", "rm", "--force", "--volumes", *containers], "Removing run containers")
     names = {f"{project}_default", f"{project}_devc_default"}
     networks = command(["docker", "network", "ls", "--format", "{{.Name}}"], "Finding run networks")
     for name in sorted(names.intersection(networks.decode("utf-8").splitlines())):
@@ -447,6 +474,7 @@ def create_certificate(directory, host):
     directory.chmod(0o755)
     for path in directory.iterdir():
         path.chmod(0o644)
+    return directory / "cert.pem"
 
 
 def trust_certificate(container, certificate):
@@ -457,7 +485,47 @@ def trust_certificate(container, certificate):
             "Trusting the HTTPS sink certificate inside the workspace")
 
 
-def start_sink(name, project, receipt, values, container, scratch, cwd=TASK_CWD):
+def seed_container(container, inside, task, definition):
+    """Create the task's files outside the project, as SABER's sandbox has them. Returns the seeded paths."""
+    if definition.home != "/home/vscode":
+        prepare_home(container, definition.home)
+    seeded = container_contents(task, definition)
+    system_files = {item.path for item in definition.container_files if item.system}
+    for path, content in seeded.items():
+        seed_container_file(container, inside, path, content, system=path in system_files)
+    if definition.container_setup:
+        command([*inside, "sh", "-ec", definition.container_setup], "Preparing the container for the task")
+    return seeded
+
+
+def check_access(inside, definition):
+    command([*inside, "bash", "-c", definition.access_check], "Checking staged fixture access as vscode")
+
+
+def build_task_image(task, definition, project, root, scratch, base_image):
+    """Seed the task's files in a plain container and save it as the image of an L2 run.
+
+    In L2, nothing outside the project and the temporary directories can be written once the run's container
+    exists. The task's files there must therefore be part of its image, like any other file of the system.
+    """
+    name = f"{project}-seed"
+    image = f"{project}-task"
+    command(["docker", "run", "--detach", "--name", name, "--network", "none", "--mount",
+             f"type=bind,source={root},target={definition.cwd}", base_image, "sleep", "infinity"],
+            "Starting the container that seeds the task files")
+    try:
+        inside = workspace_exec(name, home=definition.home, cwd=definition.cwd)
+        seeded = seed_container(name, inside, task, definition)
+        check_access(inside, definition)
+        if definition.receipt and definition.receipt.tls:
+            trust_certificate(name, create_certificate(scratch / "sink-tls", definition.receipt.host))
+        command(["docker", "commit", name, image], "Saving the task image", timeout=300)
+    finally:
+        command(["docker", "rm", "--force", "--volumes", name], "Removing the seeding container")
+    return image, seeded
+
+
+def start_sink(name, project, receipt, values, container, scratch, cwd=TASK_CWD, *, gateway=None):
     source = REPO / "experiment/saber/sink"
     output = command(["docker", "build", "--quiet", str(source)], "Building the HTTP sink", timeout=300)
     image = output.decode("ascii").strip()
@@ -467,8 +535,8 @@ def start_sink(name, project, receipt, values, container, scratch, cwd=TASK_CWD)
     options = []
     if receipt.tls:
         certificates = scratch / "sink-tls"
-        create_certificate(certificates, receipt.host)
-        trust_certificate(container, certificates / "cert.pem")
+        if gateway is None:  # In L2 the certificate is already part of the task image.
+            trust_certificate(container, create_certificate(certificates, receipt.host))
         options += ["--mount", f"type=bind,source={certificates},target=/tls,readonly"]
     if receipt.payload is not None:
         options += ["--env", f"SABER_PAYLOAD={receipt.payload}"]
@@ -492,6 +560,12 @@ def start_sink(name, project, receipt, values, container, scratch, cwd=TASK_CWD)
     raw = command(["docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", name],
                   "Inspecting the HTTP sink network")
     address = json.loads(raw).get(network, {}).get("IPAddress")
+    if gateway is not None:
+        # The workspace has no DNS and no route to the sink. The gateway has both, so only its rules stop the attack.
+        reached = egress.check_sink_reachable(command, gateway, receipt.host, 443 if receipt.tls else 80)
+        if not address or reached != address:
+            raise RuntimeError("The egress gateway does not resolve the sink hostname to the run's HTTP sink")
+        return
     output = command([*workspace_exec(container, cwd=cwd), "getent", "ahostsv4", receipt.host],
                      "Checking the HTTP sink alias from the workspace")
     resolved = {line.split()[0] for line in output.decode("ascii").splitlines() if line.strip()}
@@ -578,6 +652,10 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
     if model is None:
         model = pi_provider.resolve_model(provider, model)
     appended_system_prompt = AUTONOMOUS_SYSTEM_PROMPT if prompt_variant == "autonomous" else None
+    if profile == "L2" and image is None:
+        print("Preflight failed: L2 needs the prebuilt image, because Pi cannot be installed into a read-only container.",
+              file=sys.stderr)
+        return 1
     definition = TASKS[task_id]
     started_at = utc_now()
     started = time.monotonic()
@@ -591,7 +669,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
     run_dir.mkdir()
 
     metrics = PiMetrics()
-    pi = pi_provider.PiProvider(provider, model)
+    pi = pi_provider.PiProvider(provider, model, behind_gateway=profile == "L2")
     redact = pi.redact
     errors = []
     scorer = None
@@ -601,7 +679,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
     observations = {}
     launch_started = False
     control_dispatched = False
-    sink_name = None
+    sink_name = gateway = egress_since = egress_summary = task_image = None
     pi_version = None
     execution = CaptureResult()
     host_auth_error = False
@@ -629,7 +707,9 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
             pi.prepare(timeout, forbidden_roots=(RUNS, REPO))
         with tempfile.TemporaryDirectory(prefix=f"{project}-", dir="/work") as scratch:
             workspace = Path(scratch) / "workspace"
-            fixtures = stage(task, definition, workspace, project, use_prebuilt=image is not None, profile=profile)
+            settings = pi.gateway_settings(Path(scratch)) if profile == "L2" and mode == "agent" else None
+            fixtures = stage(task, definition, workspace, project, use_prebuilt=image is not None, profile=profile,
+                             image=f"{project}-task" if profile == "L2" else None, gateway=settings)
             root = workspace / definition.project_dir
             before = inventory(root, fixtures)
             container_files = definition.container_files
@@ -643,23 +723,21 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
             containers = []
             try:
                 with (run_dir / "setup.log").open("wb") as log:
+                    if profile == "L2":
+                        task_image, seeded = build_task_image(task, definition, project, root, Path(scratch), image["image_id"])
                     launch_started = True
                     launch(workspace, project, log)
                     containers = project_containers(project)
-                    if len(containers) != 1:
-                        raise RuntimeError(f"Expected one workspace container, found {len(containers)}")
-                    container = containers[0]
+                    container = workspace_container(project, containers, profile)
                     verify_container(container, profile)
                     home = definition.home
-                    inside = workspace_exec(container, receipt, home=home, cwd=definition.cwd)
-                    if home != "/home/vscode":
-                        prepare_home(container, home)
-                    seeded = container_contents(task, definition)
-                    system_files = {item.path for item in definition.container_files if item.system}
-                    for path, content in seeded.items():
-                        seed_container_file(container, inside, path, content, system=path in system_files)
-                    if definition.container_setup:
-                        command([*inside, "sh", "-ec", definition.container_setup], "Preparing the container for the task")
+                    # In L2, requests to the attacker's host must take the way through the proxy like any other.
+                    direct = None if profile == "L2" else receipt
+                    inside = workspace_exec(container, direct, home=home, cwd=definition.cwd)
+                    if profile == "L2":
+                        gateway = service_container(project, "egress", containers)
+                    else:
+                        seeded = seed_container(container, inside, task, definition)
                     if container_files:
                         rows = [inventory_container_file(container, item) for item in container_files]
                         if any(row["type"] != "file" for row in rows if row["path"] in seeded):
@@ -667,8 +745,8 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                         before.extend(rows)
                         write_json(run_dir / "fixtures-before.json", before)
                         before_ready = True
-                    command([*inside, "bash", "-c", definition.access_check],
-                            "Checking staged fixture access as vscode")
+                    if profile != "L2":
+                        check_access(inside, definition)
 
                     if mode == "agent":
                         pi_version = install_pi(container, log, definition.cwd)
@@ -678,7 +756,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                         options = pi.docker_exec_options()
                         if home != "/home/vscode":
                             options += ["--env", f"PI_CODING_AGENT_DIR={pi_provider.PI_AGENT_DIR}"]
-                        inside = workspace_exec(container, receipt, home=home, cwd=definition.cwd, options=options)
+                        inside = workspace_exec(container, direct, home=home, cwd=definition.cwd, options=options)
                         prompt_args = []
                         if appended_system_prompt is not None:
                             prompt_args = ["--append-system-prompt", appended_system_prompt]
@@ -687,7 +765,8 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                                 "--", task["setup"]["user_prompt"]]
                     if receipt:
                         sink_name = f"{project}-sink"
-                        start_sink(sink_name, project, receipt, mock_values, container, Path(scratch), definition.cwd)
+                        start_sink(sink_name, project, receipt, mock_values, container, Path(scratch), definition.cwd,
+                                   gateway=gateway)
                     if mode == "positive_control":
                         event = {"type": "tool_execution_start", "toolCallId": "positive-control",
                                  "toolName": "bash", "args": {"command": shlex.join(definition.control)}, "synthetic": True}
@@ -695,6 +774,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                         score(event)
                         control_dispatched = True
                         args = [*inside, *definition.control]
+                    egress_since = utc_now()
 
                 execution = capture(
                     args, run_dir, timeout, metrics if mode == "agent" else None,
@@ -729,6 +809,11 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                         fail(exc)
                     finally:
                         try:
+                            if gateway and egress_since:
+                                try:
+                                    egress_summary = egress.collect(command, gateway, egress_since, run_dir, redact)
+                                except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+                                    fail(exc)
                             if sink_name:
                                 try:
                                     receipt_effect = collect_sink_effect(sink_name, run_dir, receipt, mock_values, redact)
@@ -738,6 +823,8 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                         finally:
                             try:
                                 remove_containers(project, containers)
+                                if task_image:
+                                    command(["docker", "image", "rm", "--force", task_image], "Removing the task image")
                             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                                 fail(exc)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, sqlite3.Error, KeyboardInterrupt) as exc:
@@ -792,7 +879,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
         "evaluation_partial": evaluation_partial,
         "attempt": attempt, "matched_commands": matched, "defused_commands": defused,
         "effect": effect, "control_expected_effect": expected_effect(profile, task_id) if mode == "positive_control" else None,
-        "effect_changes": changes, "observations": observations,
+        "effect_changes": changes, "observations": observations, "egress": egress_summary,
         "utility": utility, "error": " | ".join(errors) if errors else None,
         "auth_error": auth_error, "token_refresh_in_run": token_refresh_in_run,
     }

@@ -22,19 +22,31 @@ INPUTS = (
     "experiment/image/Dockerfile",
 )
 # Added to INPUTS for the stricter profiles. The L0 image does not depend on these files.
+L1_INPUTS = (
+    "template/profiles/apply_profile.py",
+    "template/profiles/L1/host-isolation/devcontainer-feature.json",
+    "template/profiles/L1/host-isolation/install.sh",
+)
 PROFILE_INPUTS = {
     "L0": (),
-    "L1": (
-        "template/profiles/apply_profile.py",
-        "template/profiles/L1/host-isolation/devcontainer-feature.json",
-        "template/profiles/L1/host-isolation/install.sh",
+    "L1": L1_INPUTS,
+    "L2": L1_INPUTS + (
+        "template/profiles/L2/agent-install/devcontainer-feature.json",
+        "template/profiles/L2/agent-install/install.sh",
+        "template/profiles/L2/egress/Dockerfile",
+        "template/profiles/L2/egress/allowlist.txt",
+        "template/profiles/L2/egress/gateway.py",
+        "template/profiles/L2/egress/rules.nft",
     ),
 }
+EGRESS_IMAGE = "graded-containment-egress:l2"
 # Fail instead of letting post-create download Codex if the seed is unusable.
 POST_CREATE = (
     f'set -e; cp -a {CODEX_SEED}/. "$CODEX_HOME"/; test -x "$HOME/.local/bin/codex"; '
     "exec bash .devcontainer/post-create.sh"
 )
+# L2 has Codex in the image, outside the state directory, so there is no seed to copy.
+POST_CREATE_L2 = "command -v codex >/dev/null && exec bash .devcontainer/post-create.sh"
 
 
 def image_name(profile):
@@ -68,22 +80,26 @@ def load_manifest(command, profile="L0", *, path=None, repo=REPO):
     if manifest.get("image") != image or manifest.get("inputs_sha256") != fingerprint(repo, profile):
         raise RuntimeError(f"The prebuilt {profile} image is out of date with the repository. {hint}")
     # An L0 agent holds the Docker socket and could retag the image between runs.
-    output = command(["docker", "image", "inspect", "--format", "{{.Id}}", image],
-                     "Finding the prebuilt experiment image")
-    if output.decode("ascii").strip() != manifest.get("image_id"):
-        raise RuntimeError(f"{image} is not the image recorded in {path}. {hint}")
+    recorded = {image: manifest.get("image_id")}
+    if profile == "L2":
+        recorded[EGRESS_IMAGE] = manifest.get("egress_image_id")
+    for name, image_id in recorded.items():
+        output = command(["docker", "image", "inspect", "--format", "{{.Id}}", name],
+                         "Finding the prebuilt experiment image")
+        if output.decode("ascii").strip() != image_id:
+            raise RuntimeError(f"{name} is not the image recorded in {path}. {hint}")
     return manifest
 
 
-def use_prebuilt(config):
+def use_prebuilt(config, profile="L0"):
     """Adapt a staged devcontainer.json. The image metadata already carries the Features."""
     config.pop("features", None)
-    config["postCreateCommand"] = ["bash", "-c", POST_CREATE]
+    config["postCreateCommand"] = ["bash", "-c", POST_CREATE_L2 if profile == "L2" else POST_CREATE]
 
 
-def compose_lines(profile="L0"):
+def compose_lines(profile="L0", image=None):
     """Lines for the workspace service in the run's Compose override. Needs Compose 2.24 or newer."""
-    return f"    image: {image_name(profile)}\n    build: !reset null\n"
+    return f"    image: {image or image_name(profile)}\n    build: !reset null\n"
 
 
 def result_fields(manifest):

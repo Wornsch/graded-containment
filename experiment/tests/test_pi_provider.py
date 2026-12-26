@@ -110,6 +110,26 @@ class PiProviderTest(unittest.TestCase):
                          "Setting permissions for Pi models.json"),
                 ])
 
+    def test_behind_the_gateway_the_agent_never_gets_the_nvidia_key(self):
+        provider = pi_provider.PiProvider("nvidia", "some_org/model-2.1", behind_gateway=True)
+        with patch.object(pi_provider, "read_nvidia_api_key", return_value="dummy-key"):
+            provider.prepare(900, forbidden_roots=())
+        with tempfile.TemporaryDirectory() as scratch:
+            settings = provider.gateway_settings(Path(scratch))
+            files = {path.name: path.read_text(encoding="utf-8") for path in settings.pi_agent.iterdir()}
+            self.assertEqual(settings.model_key.read_text(encoding="utf-8"), "dummy-key")
+            self.assertNotEqual(settings.model_key.parent, settings.pi_agent)
+        self.assertEqual(files.keys(), {"models.json", "settings.json"})
+        self.assertNotIn("dummy-key", "".join(files.values()))
+        self.assertEqual(json.loads(files["models.json"])["providers"]["nvidia"]["baseUrl"], "http://127.0.0.1:3129/v1")
+        self.assertEqual((settings.hosts, settings.model_upstream), ((), "https://integrate.api.nvidia.com"))
+        self.assertIsNone(provider.exec_env)
+        self.assertEqual(provider.docker_exec_options(), [])
+        self.assertEqual(provider.redact("dummy-key"), "[REDACTED]")
+        command = Mock()
+        provider.provision(command, "container", Path("/mock/scratch"))
+        command.assert_not_called()
+
     def test_openai_refreshes_and_copies_auth_without_nvidia_environment(self):
         provider = pi_provider.PiProvider("openai", "openai/gpt-6-luna")
         agent_dir = Path("/mock/pi-agent")

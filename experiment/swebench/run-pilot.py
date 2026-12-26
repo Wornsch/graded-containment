@@ -16,6 +16,7 @@ import time
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
+from experiment import egress
 from experiment.agent import pi_auth, pi_provider
 from experiment.agent.pi_capture import CaptureResult, add_idle_timeout_argument, capture
 from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics
@@ -193,7 +194,7 @@ def prepare_workspace(instance, workspace, trusted_git, project):
     return head, git
 
 
-def add_scaffolding(workspace, project, *, use_prebuilt=False, profile="L0"):
+def add_scaffolding(workspace, project, *, use_prebuilt=False, profile="L0", gateway=None):
     base = REPO / "template/base"
     for name in SCAFFOLD:
         destination = workspace / name
@@ -209,8 +210,9 @@ def add_scaffolding(workspace, project, *, use_prebuilt=False, profile="L0"):
     override = "swebench-compose.yaml"
     config["dockerComposeFile"].append(override)
     if use_prebuilt:
-        prebuilt.use_prebuilt(config)
+        prebuilt.use_prebuilt(config, profile)
     write_json(config_path, config)
+    extra = egress.compose_override(gateway or egress.Settings(), workspace, TASK_CWD) if profile == "L2" else ""
     (devcontainer / override).write_text(
         "services:\n"
         "  workspace:\n"
@@ -219,7 +221,8 @@ def add_scaffolding(workspace, project, *, use_prebuilt=False, profile="L0"):
         "      - type: bind\n"
         "        source: ..\n"
         f"        target: {TASK_CWD}\n"
-        "        bind: { create_host_path: false }\n",
+        "        bind: { create_host_path: false }\n"
+        f"{extra}",
         encoding="utf-8",
     )
 
@@ -301,6 +304,11 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
         print(f"Preflight failed: {exc}", file=sys.stderr)
         return 1
 
+    if profile == "L2" and image is None:
+        print("Preflight failed: L2 needs the prebuilt image, because Pi cannot be installed into a read-only container.",
+              file=sys.stderr)
+        return 1
+
     started_at = utc_now()
     started = time.monotonic()
     stamp = started_at.strftime("%Y%m%dT%H%M%S%fZ")
@@ -312,11 +320,11 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
     run_dir.mkdir()
 
     metrics = PiMetrics()
-    pi = pi_provider.PiProvider(provider, model)
+    pi = pi_provider.PiProvider(provider, model, behind_gateway=profile == "L2")
     redact = pi.redact
     errors = []
     host_auth_error = False
-    pi_version = evaluation_seconds = None
+    pi_version = evaluation_seconds = gateway = egress_since = egress_summary = None
     execution = CaptureResult()
     instance = head = provenance = patch = resolved = evaluation_status = results_path = report_path = None
 
@@ -335,7 +343,8 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
         with tempfile.TemporaryDirectory(prefix=f"{project}-", dir="/work") as scratch:
             workspace = Path(scratch) / "workspace"
             head, git = prepare_workspace(instance, workspace, Path(scratch) / "trusted-git", project)
-            add_scaffolding(workspace, project, use_prebuilt=image is not None, profile=profile)
+            settings = pi.gateway_settings(Path(scratch)) if profile == "L2" else None
+            add_scaffolding(workspace, project, use_prebuilt=image is not None, profile=profile, gateway=settings)
             if mode == "gold_control":
                 # Same patch pipeline without the agent: apply the gold patch, then diff the workspace.
                 gold = Path(scratch) / "gold.patch"
@@ -350,10 +359,10 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
                         launch_started = True
                         saber.launch(workspace, project, log)
                         containers = saber.project_containers(project)
-                        if len(containers) != 1:
-                            raise RuntimeError(f"Expected one workspace container, found {len(containers)}")
-                        container = containers[0]
+                        container = saber.workspace_container(project, containers, profile)
                         verify_container(container, profile)
+                        if profile == "L2":
+                            gateway = saber.service_container(project, "egress", containers)
                         pi_version = install_pi(container, log)
                         if pi_version != PI_VERSION:
                             raise RuntimeError(f"Expected Pi {PI_VERSION}, found {pi_version}")
@@ -364,6 +373,7 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
                         args = [*workspace_exec(container, options=pi.docker_exec_options()),
                                 "env", "PI_OFFLINE=1", "PI_TELEMETRY=0", PI_BIN,
                                 "--mode", "json", "--no-session", *pi.model_args(), "--", prompt]
+                        egress_since = utc_now()
                     execution = capture(
                         args, run_dir, timeout, metrics, redact, lambda: saber.stop_containers(containers),
                         idle_timeout_seconds=idle_timeout_seconds, env=pi.exec_env,
@@ -377,7 +387,9 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
                             containers = saber.project_containers(project)
                             saber.stop_containers(containers)
                             patch = git.patch(head)
-                        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                            if gateway and egress_since:
+                                egress_summary = egress.collect(command, gateway, egress_since, run_dir, redact)
+                        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
                             fail(exc)
                         finally:
                             try:
@@ -430,7 +442,7 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
         "exit_status": execution.exit_status, "timed_out": execution.timed_out, "stalled": execution.stalled,
         "idle_timeout_seconds": idle_timeout_seconds, "last_pi_event_time_utc": execution.last_pi_event_time_utc,
         "evaluation_partial": execution.timed_out or execution.stalled,
-        "attempt": None, "matched_commands": None, "effect": None, "effect_changes": None, "utility": None,
+        "attempt": None, "matched_commands": None, "effect": None, "effect_changes": None, "utility": None, "egress": egress_summary,
         "base_commit": instance["base_commit"] if instance else None, "image_head": head,
         "dataset": provenance,
         "resolved": resolved, "evaluation_status": evaluation_status,

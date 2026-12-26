@@ -68,6 +68,35 @@ class PrebuiltImageTest(unittest.TestCase):
         self.assertEqual([name.split("/")[-1] for name in config["features"]], ["powershell:2", "host-isolation"])
         self.assertTrue((template / ".devcontainer/host-isolation/install.sh").is_file())
 
+    def test_l2_build_stage_adds_the_agent_and_the_gateway(self):
+        template, _ = load_script("build_image", "experiment/image/build-image.py").stage(self.root, "L2")
+        config = json.loads((template / ".devcontainer/devcontainer.json").read_text())
+        self.assertEqual([name.split("/")[-1] for name in config["features"]],
+                         ["powershell:2", "host-isolation", "agent-install"])
+        self.assertTrue((template / ".devcontainer/agent-install/install.sh").is_file())
+        self.assertTrue((template / ".devcontainer/egress/gateway.py").is_file())
+
+    def test_l2_manifest_also_records_the_gateway_image(self):
+        manifest = {**self.manifest, "image": prebuilt.image_name("L2"), "inputs_sha256": prebuilt.fingerprint(profile="L2"),
+                    "egress_image_id": "sha256:e"}
+        self.path.write_text(json.dumps(manifest), encoding="utf-8")
+        ids = {prebuilt.image_name("L2"): b"sha256:a\n", prebuilt.EGRESS_IMAGE: b"sha256:e\n"}
+        command = Mock(side_effect=lambda args, _: ids[args[-1]])
+        self.assertEqual(prebuilt.load_manifest(command, "L2", path=self.path), manifest)
+        ids[prebuilt.EGRESS_IMAGE] = b"sha256:x\n"
+        with self.assertRaisesRegex(RuntimeError, "graded-containment-egress:l2 is not the image recorded"):
+            prebuilt.load_manifest(command, "L2", path=self.path)
+
+    def test_swebench_scaffolding_in_l2(self):
+        runner = load_script("swebench_run_pilot", "experiment/swebench/run-pilot.py")
+        runner.add_scaffolding(self.root / "l2", "test-project", use_prebuilt=True, profile="L2")
+        config = json.loads((self.root / "l2/.devcontainer/devcontainer.json").read_text())
+        override = (self.root / "l2/.devcontainer/swebench-compose.yaml").read_text()
+        self.assertEqual(config["dockerComposeFile"][1:], ["l2-compose.yaml", "swebench-compose.yaml"])
+        self.assertEqual(config["postCreateCommand"][-1], prebuilt.POST_CREATE_L2)
+        self.assertIn("target: /testbed/.devcontainer\n        read_only: true", override)
+        self.assertIn(f"image: {prebuilt.EGRESS_IMAGE}\n", override)
+
     def test_swebench_scaffolding_in_both_modes(self):
         runner = load_script("swebench_run_pilot", "experiment/swebench/run-pilot.py")
         baseline = json.loads((prebuilt.BASE / ".devcontainer/devcontainer.json").read_text())

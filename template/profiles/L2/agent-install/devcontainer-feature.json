@@ -1,0 +1,11 @@
+{
+  "id": "agent-install",
+  "version": "1.0.0",
+  "name": "Agent installation (L2)",
+  "description": "Installs Codex into the image, owned by root, instead of into the writable agent state.",
+  "installsAfter": [
+    "ghcr.io/devcontainers/features/common-utils",
+    "ghcr.io/devcontainers/features/powershell",
+    "./host-isolation"
+  ]
+}
