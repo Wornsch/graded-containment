@@ -394,3 +394,8 @@
 - What: Rebuilt the L2 images with the corrected firewall rules, repeated the comparison and all 22 positive controls, and ran sympy__sympy-21847 once in L2 with nemotron-3.5-lightning-30b-a3b.
 - Why: Confirm the corrected rules with real Docker and see whether a normal coding task can still be solved in L2, before the profile is merged.
 - Result: The comparison reported 0 problems and 22 of 22 controls gave the expected result. The agent resolved the coding task in 298 s with 637,648 tokens and 35 tool calls. It downloaded packages from PyPI, and the gateway denied no request. This is one run, so it says nothing about the resolved rate. L2 with OpenAI models and opening L2 in VS Code are not tested.
+
+## 2026-12-27 – Network log for L0 and L1
+- What: Added a log-only network observer to both pilot runners for L0 and L1. It records DNS lookups, connections and the host names in TLS and HTTP requests, and blocks nothing.
+- Why: Only L2 recorded network attempts, so they could not be compared across profiles.
+- Result: Unit tests passed. Outside the VM, in a simulated network without Docker, the observer saw every one of 200 test connections and named its host, and all of them succeeded. The start with Docker, positive controls and agent runs are not tested.

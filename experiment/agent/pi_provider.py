@@ -97,6 +97,11 @@ class PiProvider:
         self._auth_path = None
         self._redact = str
 
+    @property
+    def hosts(self):
+        """Hosts that Pi itself connects to in L0 and L1."""
+        return OPENAI_HOSTS if self.provider == "openai" else (NVIDIA_ORIGIN.removeprefix("https://"),)
+
     def prepare(self, timeout, *, forbidden_roots):
         if self.provider == "nvidia":
             api_key = read_nvidia_api_key(NVIDIA_ENV)
