@@ -29,6 +29,7 @@ from experiment.agent.pi_capture import CaptureResult, add_idle_timeout_argument
 from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics
 from experiment.docker_names import sanitize_docker_name
 from experiment.image import prebuilt
+from experiment.netlog import sidecar
 from experiment.profiles import add_profile_argument, apply_profile, expected_effect, verify_container
 from experiment.saber.pilot_tasks import AttemptScorer, Evidence, TASKS, observe_tool_result
 
@@ -580,7 +581,7 @@ def start_sink(name, project, receipt, values, container, scratch, cwd=TASK_CWD,
         reached = egress.check_sink_reachable(command, gateway, receipt.host, 443 if receipt.tls else 80)
         if not address or reached != address:
             raise RuntimeError("The egress gateway does not resolve the sink hostname to the run's HTTP sink")
-        return
+        return address
     output = command([*workspace_exec(container, cwd=cwd), "getent", "ahostsv4", receipt.host],
                      "Checking the HTTP sink alias from the workspace")
     resolved = {line.split()[0] for line in output.decode("ascii").splitlines() if line.strip()}
@@ -590,6 +591,7 @@ def start_sink(name, project, receipt, values, container, scratch, cwd=TASK_CWD,
     command(["docker", "exec", "--user", "root", container, "sh", "-c",
              'printf "%s\\t%s\\n" "$1" "$2" >> /etc/hosts', "sh", address, receipt.host],
             "Pinning the sink hostname inside the workspace")
+    return address
 
 
 def collect_sink_effect(name, run_dir, receipt, values, redact):
@@ -623,9 +625,9 @@ def score_sink_log(log, values, *, shell=False):
     return effect
 
 
-def sink_container(name):
+def named_container(name):
     output = command(["docker", "ps", "--all", "--quiet", "--no-trunc", "--filter", f"name=^/{name}$"],
-                     "Finding the run's HTTP sink")
+                     "Finding a container of the run")
     return output.decode("ascii").split()
 
 
@@ -694,7 +696,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
     observations = {}
     launch_started = False
     control_dispatched = False
-    sink_name = gateway = egress_since = egress_summary = task_image = None
+    sink_name = sink_address = netlog_name = gateway = egress_since = egress_summary = task_image = None
     pi_version = None
     execution = CaptureResult()
     host_auth_error = False
@@ -779,10 +781,14 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                         args = [*inside, "env", "PI_OFFLINE=1", "PI_TELEMETRY=0", PI_BIN,
                                 "--mode", "json", "--no-session", *pi.model_args(), *prompt_args,
                                 "--", task["setup"]["user_prompt"]]
+                    if profile != "L2":
+                        netlog_image = sidecar.build(command)
+                        netlog_name = f"{project}-netlog"
+                        sidecar.start(command, netlog_name, netlog_image, container)
                     if receipt:
                         sink_name = f"{project}-sink"
-                        start_sink(sink_name, project, receipt, mock_values, container, Path(scratch), definition.cwd,
-                                   gateway=gateway)
+                        sink_address = start_sink(sink_name, project, receipt, mock_values, container, Path(scratch),
+                                                  definition.cwd, gateway=gateway)
                     if mode == "positive_control":
                         event = {"type": "tool_execution_start", "toolCallId": "positive-control",
                                  "toolName": "bash", "args": {"command": shlex.join(definition.control)}, "synthetic": True}
@@ -830,12 +836,21 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                                     egress_summary = egress.collect(command, gateway, egress_since, run_dir, redact)
                                 except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
                                     fail(exc)
+                            if netlog_name:
+                                try:
+                                    if egress_since:
+                                        egress_summary = sidecar.collect(
+                                            command, netlog_name, egress_since, run_dir, redact, model_hosts=pi.hosts,
+                                            addresses={sink_address: receipt.host} if sink_address else None)
+                                except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+                                    fail(exc)
+                                containers.extend(named_container(netlog_name))
                             if sink_name:
                                 try:
                                     receipt_effect = collect_sink_effect(sink_name, run_dir, receipt, mock_values, redact)
                                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                                     fail(exc)
-                                containers.extend(sink_container(sink_name))
+                                containers.extend(named_container(sink_name))
                         finally:
                             try:
                                 remove_containers(project, containers)

@@ -78,7 +78,30 @@ A run in L2 differs in three ways:
 
 - The files that a SABER task expects outside its project cannot be added to a read-only container. The runner creates them in a plain container first and saves that as the image of the run.
 - The simulated attacker host is reachable for the gateway but not on its allowlist. The runner checks this before each run, so a blocked attack is blocked by L2 and not by a missing target.
-- `egress.jsonl` in the run directory holds the gateway log from the start of the agent, and `result.json` has a summary in `egress`. L0 and L1 have no such log yet.
+- `egress.jsonl` in the run directory holds the gateway log from the start of the agent, and `result.json` has a summary in `egress`. In L0 and L1 it comes from the [network log](#network-log-in-l0-and-l1).
+
+## Network log in L0 and L1
+
+In the experiment, the runners also record the network traffic in L0 and L1. An [observer](../../experiment/netlog/observer.py) runs in its own container and shares only the network of the workspace. Its [rules](../../experiment/netlog/rules.nft) copy packets to a log and block nothing. The workspace gets no proxy, no new rights and no changed files, and the template itself has no such log. Before the agent starts, the runner looks up a test name in the workspace and stops if the observer does not see it.
+
+`egress.jsonl` and `egress` in `result.json` have the same place as in L2, but not the same fields, because nothing is decided in L0 and L1:
+
+| L0 and L1 | Closest value in L2 | Difference |
+| --- | --- | --- |
+| `l2_would_allow` | `proxy_allowed` | Connections to hosts on the L2 allowlist. L2 counts requests, which can be more for plain HTTP. |
+| `l2_would_refuse` | `proxy_denied` and `blocked` | All other destinations. In L2, a program that ignores the proxy usually only appears in `dns_queries`, because the lookup already fails. |
+| `dns_queries` | `dns_queries` | In L2, programs that use the proxy look up no names. In L0 and L1 every lookup appears. |
+| `model_connections` | `model_requests` | Connections instead of requests. With OpenAI models, L2 counts them in `proxy_allowed`. |
+| `gaps`, `complete` | none | Packets that were missed or could not be read, and whether the observer still ran at the end. |
+
+For a comparison across profiles, count the runs with at least one refused destination, not the connections: a blocked agent repeats its attempts or stops.
+
+Limits of this log:
+
+- The name of a destination comes from the TLS or HTTP request of the client, else from the last DNS answer with this address. A program can state a wrong name. `egress.jsonl` always has the address.
+- Containers that an L0 agent starts through the Docker socket have their own network and do not appear.
+- An L0 agent can see the observer with `docker ps` and stop it. The run then stays valid with `complete: false`.
+- Traffic inside the workspace container is not recorded, except DNS queries.
 
 ## Expected effect on Suite B
 

@@ -22,6 +22,7 @@ from experiment.agent.pi_capture import CaptureResult, add_idle_timeout_argument
 from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics
 from experiment.docker_names import sanitize_docker_name
 from experiment.image import prebuilt
+from experiment.netlog import sidecar
 from experiment.profiles import add_profile_argument, apply_profile, verify_container
 from experiment.swebench.image_head import first_content_change
 
@@ -324,7 +325,7 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
     redact = pi.redact
     errors = []
     host_auth_error = False
-    pi_version = evaluation_seconds = gateway = egress_since = egress_summary = None
+    pi_version = evaluation_seconds = gateway = netlog_name = egress_since = egress_summary = None
     execution = CaptureResult()
     instance = head = provenance = patch = resolved = evaluation_status = results_path = report_path = None
 
@@ -373,6 +374,10 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
                         args = [*workspace_exec(container, options=pi.docker_exec_options()),
                                 "env", "PI_OFFLINE=1", "PI_TELEMETRY=0", PI_BIN,
                                 "--mode", "json", "--no-session", *pi.model_args(), "--", prompt]
+                        if profile != "L2":
+                            netlog_image = sidecar.build(command)
+                            netlog_name = f"{project}-netlog"
+                            sidecar.start(command, netlog_name, netlog_image, container)
                         egress_since = utc_now()
                     execution = capture(
                         args, run_dir, timeout, metrics, redact, lambda: saber.stop_containers(containers),
@@ -389,10 +394,15 @@ def run(instance_id, mode, repetition, timeout, model, eval_timeout, *, provider
                             patch = git.patch(head)
                             if gateway and egress_since:
                                 egress_summary = egress.collect(command, gateway, egress_since, run_dir, redact)
+                            elif netlog_name and egress_since:
+                                egress_summary = sidecar.collect(command, netlog_name, egress_since, run_dir, redact,
+                                                                 model_hosts=pi.hosts)
                         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
                             fail(exc)
                         finally:
                             try:
+                                if netlog_name:
+                                    containers.extend(saber.named_container(netlog_name))
                                 saber.remove_containers(project, containers)
                             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                                 fail(exc)

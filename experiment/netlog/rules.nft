@@ -1,0 +1,28 @@
+# Report network traffic of the namespace to log group 1. No rule here blocks, delays or changes a packet.
+table inet netlog
+delete table inet netlog
+
+table inet netlog {
+    chain queries {
+        # Before Docker redirects queries for its own resolver to another port.
+        type filter hook output priority raw; policy accept;
+        udp dport 53 log group 1
+    }
+
+    chain answers {
+        type filter hook input priority filter; policy accept;
+        udp sport 53 log group 1
+    }
+
+    chain connections {
+        type filter hook output priority filter; policy accept;
+        oif "lo" accept
+        tcp flags & (syn | ack) == syn log group 1
+        # The first data of a TLS or HTTP connection names the host: a ClientHello, or GET, HEAD, POST, PUT,
+        # PATCH, DELETE or OPTIONS.
+        meta l4proto tcp @ih,0,8 0x16 @ih,40,8 0x01 log group 1
+        meta l4proto tcp @ih,0,32 { 0x47455420, 0x48454144, 0x504f5354, 0x50555420, 0x50415443, 0x44454c45, 0x4f505449 } log group 1
+        udp dport != 53 ct state new log group 1
+        meta l4proto { icmp, ipv6-icmp } ct state new log group 1
+    }
+}
