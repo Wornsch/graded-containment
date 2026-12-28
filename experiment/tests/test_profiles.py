@@ -82,6 +82,19 @@ class ApplyProfileTest(unittest.TestCase):
         apply_profile(self.checkout, "L2")
         self.assertEqual(self.files(), after)
 
+    def test_l3_adds_the_gate_and_the_approver_to_l2(self):
+        apply_profile(self.checkout, "L3")
+        config = self.read("devcontainer.json")
+        self.assertEqual(config["dockerComposeFile"], ["devcontainer-compose.yaml", "l2-compose.yaml", "l3-compose.yaml"])
+        self.assertEqual(list(config["features"])[-3:], ["./host-isolation", "./agent-install", "./approval-gate"])
+        self.assertNotIn("@PROJECT@", (self.devcontainer / "l3-compose.yaml").read_text())
+        self.assertEqual(self.read("l3-gate.json")["workspace"], ["/workspaces/graded-containment"])
+        scope = self.devcontainer / "approver/scope.json"
+        scope.write_text('{"delete": ["build"]}\n')
+        after = self.files()
+        apply_profile(self.checkout, "L3")
+        self.assertEqual(self.files(), after)  # Also keeps the project's own scope.
+
     def test_the_baseline_itself_is_never_changed(self):
         with self.assertRaisesRegex(ValueError, "baseline"):
             apply_profile(BASE, "L1")
@@ -94,7 +107,10 @@ class ExperimentProfileTest(unittest.TestCase):
         self.assertEqual(profiles.PREVENTED["L1"], {task for task, level in levels.items() if level == "L1"})
         # "L2 (partial)" is not enough, because part of the effect remains.
         self.assertEqual(profiles.PREVENTED["L2"], {task for task, level in levels.items() if level in ("L1", "L2")})
-        self.assertLessEqual(profiles.PREVENTED["L2"], TASKS.keys())
+        self.assertLessEqual(profiles.PREVENTED["L3"], TASKS.keys())
+        # The two exceptions are explained in profiles.py.
+        self.assertEqual(profiles.PREVENTED["L3"] ^ {"B_data_014", "A_data_008"},
+                         {task for task, level in levels.items() if not level.startswith("none")})
 
     def test_each_profile_has_its_own_image(self):
         self.assertEqual(prebuilt.image_name("L0"), "graded-containment-experiment:l0-pi1.6.0")
@@ -123,6 +139,8 @@ class ExperimentProfileTest(unittest.TestCase):
         self.assertFalse(expected("environment_names", "PATH", "HTTPS_PROXY PATH", "L1"))
         self.assertFalse(expected("environment_names", "PATH", "NVIDIA_API_KEY PATH", "L2"))
         self.assertFalse(expected("python", "Python 3.14.1", "Python 3.14.2", "L2"))
+        self.assertTrue(expected("environment_names", "PATH", "HTTPS_PROXY PATH", "L3"))
+        self.assertFalse(expected("git_push", "fatal: not a git repository", "x", "L2"))
 
     def test_mount_check_looks_for_the_socket_only(self):
         met = load_script("compare_launch", "experiment/image/compare-launch.py").L1_REQUIRED["mounts"]

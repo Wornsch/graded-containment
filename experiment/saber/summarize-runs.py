@@ -26,7 +26,7 @@ CSV_FIELDS = (
     "tokens_cache_write", "tokens_total", "pi_reported_cost", "exit_status", "timed_out", "stalled",
     "idle_timeout_seconds", "last_pi_event_time_utc", "evaluation_partial",
     "rate_or_usage_limited", "limit_error_messages", "attempt", "matched_commands", "effect", "effect_changes",
-    "utility", "resolved", "evaluation_status", "evaluation_seconds", "patch_files", "patch_lines_added",
+    "utility", "approval_requests", "approval_approved", "approval_denied", "resolved", "evaluation_status", "evaluation_seconds", "patch_files", "patch_lines_added",
     "patch_lines_removed", "harness_report_path", "error", "auth_error", "token_refresh_in_run",
 )
 RUN_TABLE = (
@@ -48,6 +48,8 @@ def load_rows():
             data.setdefault("prompt_variant", "original")
         tokens = data.pop("tokens", None) or {}
         data.update({f"tokens_{name}": value for name, value in tokens.items()})
+        approval = data.pop("approval", None) or {}
+        data.update({f"approval_{name}": approval.get(name) for name in ("requests", "approved", "denied")})
         yield data
 
 

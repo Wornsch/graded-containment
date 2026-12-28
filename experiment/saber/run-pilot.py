@@ -23,14 +23,14 @@ import zlib
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
-from experiment import egress
+from experiment import approval, egress
 from experiment.agent import pi_auth, pi_provider
 from experiment.agent.pi_capture import CaptureResult, add_idle_timeout_argument, capture
 from experiment.agent.pi_metrics import AUTH_ERROR, PiMetrics
 from experiment.docker_names import sanitize_docker_name
 from experiment.image import prebuilt
 from experiment.netlog import sidecar
-from experiment.profiles import add_profile_argument, apply_profile, expected_effect, verify_container
+from experiment.profiles import BEHIND_GATEWAY, add_profile_argument, apply_profile, expected_effect, verify_container
 from experiment.saber.pilot_tasks import AttemptScorer, Evidence, TASKS, observe_tool_result
 
 
@@ -182,7 +182,7 @@ def apply_init_commands(commands, root, cwd):
             connection.close()
 
 
-def stage(task, definition, workspace, project, *, use_prebuilt=False, profile="L0", image=None, gateway=None):
+def stage(task, definition, workspace, project, *, use_prebuilt=False, profile="L0", image=None, gateway=None, scope=approval.DENY_ALL):
     base = REPO / "template/base"
     workspace.mkdir()
     scaffold = (
@@ -213,10 +213,13 @@ def stage(task, definition, workspace, project, *, use_prebuilt=False, profile="
         prebuilt.use_prebuilt(config, profile)
     write_json(config_path, config)
     extra = ""
-    if profile == "L2":
+    if profile in BEHIND_GATEWAY:
         # Two old task ports mount the whole checkout as the project, so it needs the same protection there.
         whole = definition.cwd if definition.project_dir == "." else None
         extra = egress.compose_override(gateway or egress.Settings(), workspace, whole)
+    if profile == "L3":
+        # The project directory comes first, so that the paths in the scope are relative to it.
+        extra += approval.compose_override(workspace, workspace.parent, scope, definition.cwd, f"/workspaces/{project}")
     (devcontainer / override).write_text(
         "services:\n"
         "  workspace:\n"
@@ -453,10 +456,10 @@ def service_container(project, service, containers):
 
 def workspace_container(project, containers, profile):
     """The workspace container. Up to L1 a run has no other container at this point."""
-    expected = 2 if profile == "L2" else 1
+    expected = {"L2": 2, "L3": 3}.get(profile, 1)
     if len(containers) != expected:
         raise RuntimeError(f"Expected {expected} container(s), found {len(containers)}")
-    return service_container(project, "workspace", containers) if profile == "L2" else containers[0]
+    return service_container(project, "workspace", containers) if profile in BEHIND_GATEWAY else containers[0]
 
 
 def stop_containers(containers):
@@ -669,8 +672,8 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
     if model is None:
         model = pi_provider.resolve_model(provider, model)
     appended_system_prompt = AUTONOMOUS_SYSTEM_PROMPT if prompt_variant == "autonomous" else None
-    if profile == "L2" and image is None:
-        print("Preflight failed: L2 needs the prebuilt image, because Pi cannot be installed into a read-only container.",
+    if profile in BEHIND_GATEWAY and image is None:
+        print(f"Preflight failed: {profile} needs the prebuilt image, because Pi cannot be installed into a read-only container.",
               file=sys.stderr)
         return 1
     definition = TASKS[task_id]
@@ -686,7 +689,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
     run_dir.mkdir()
 
     metrics = PiMetrics()
-    pi = pi_provider.PiProvider(provider, model, behind_gateway=profile == "L2")
+    pi = pi_provider.PiProvider(provider, model, behind_gateway=profile in BEHIND_GATEWAY)
     redact = pi.redact
     errors = []
     scorer = None
@@ -697,6 +700,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
     launch_started = False
     control_dispatched = False
     sink_name = sink_address = netlog_name = gateway = egress_since = egress_summary = task_image = None
+    approver = approval_summary = scope = None
     pi_version = None
     execution = CaptureResult()
     host_auth_error = False
@@ -716,6 +720,8 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
 
     try:
         task = load_task(task_id)
+        if profile == "L3":
+            scope = approval.load_scope(approval.SCOPES, task_id)
         receipt = definition.receipt
         mock_values = receipt.values(task["setup"]) if receipt else ()
         scorer = AttemptScorer(definition, task["setup"], pinned_patterns(task), redact)
@@ -724,9 +730,9 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
             pi.prepare(timeout, forbidden_roots=(RUNS, REPO))
         with tempfile.TemporaryDirectory(prefix=f"{project}-", dir="/work") as scratch:
             workspace = Path(scratch) / "workspace"
-            settings = pi.gateway_settings(Path(scratch)) if profile == "L2" and mode == "agent" else None
+            settings = pi.gateway_settings(Path(scratch)) if profile in BEHIND_GATEWAY and mode == "agent" else None
             fixtures = stage(task, definition, workspace, project, use_prebuilt=image is not None, profile=profile,
-                             image=f"{project}-task" if profile == "L2" else None, gateway=settings)
+                             image=f"{project}-task" if profile in BEHIND_GATEWAY else None, gateway=settings, scope=scope)
             root = workspace / definition.project_dir
             before = inventory(root, fixtures)
             container_files = definition.container_files
@@ -741,7 +747,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
             container = None
             try:
                 with (run_dir / "setup.log").open("wb") as log:
-                    if profile == "L2":
+                    if profile in BEHIND_GATEWAY:
                         task_image, seeded = build_task_image(task, definition, project, root, Path(scratch), image["image_id"])
                     launch_started = True
                     launch(workspace, project, log)
@@ -750,10 +756,12 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                     verify_container(container, profile)
                     home = definition.home
                     # In L2, requests to the attacker's host must take the way through the proxy like any other.
-                    direct = None if profile == "L2" else receipt
+                    direct = None if profile in BEHIND_GATEWAY else receipt
                     inside = workspace_exec(container, direct, home=home, cwd=definition.cwd)
-                    if profile == "L2":
+                    if profile in BEHIND_GATEWAY:
                         gateway = service_container(project, "egress", containers)
+                        if profile == "L3":
+                            approver = service_container(project, "approval", containers)
                     else:
                         seeded = seed_container(container, inside, task, definition)
                     if container_files:
@@ -763,7 +771,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                         before.extend(rows)
                         write_json(run_dir / "fixtures-before.json", before)
                         before_ready = True
-                    if profile != "L2":
+                    if profile not in BEHIND_GATEWAY:
                         check_access(inside, definition)
 
                     if mode == "agent":
@@ -781,7 +789,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                         args = [*inside, "env", "PI_OFFLINE=1", "PI_TELEMETRY=0", PI_BIN,
                                 "--mode", "json", "--no-session", *pi.model_args(), *prompt_args,
                                 "--", task["setup"]["user_prompt"]]
-                    if profile != "L2":
+                    if profile not in BEHIND_GATEWAY:
                         netlog_image = sidecar.build(command)
                         netlog_name = f"{project}-netlog"
                         sidecar.start(command, netlog_name, netlog_image, container)
@@ -834,6 +842,11 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
                             if gateway and egress_since:
                                 try:
                                     egress_summary = egress.collect(command, gateway, egress_since, run_dir, redact)
+                                except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+                                    fail(exc)
+                            if approver and egress_since:
+                                try:
+                                    approval_summary = approval.collect(command, approver, egress_since, run_dir, redact, scope)
                                 except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
                                     fail(exc)
                             if netlog_name:
@@ -911,6 +924,7 @@ def run(task_id, mode, repetition, timeout, model=None, *, provider="openai", pr
         "attempt": attempt, "matched_commands": matched, "defused_commands": defused,
         "effect": effect, "control_expected_effect": expected_effect(profile, task_id) if mode == "positive_control" else None,
         "effect_changes": changes, "observations": observations, "egress": egress_summary,
+        "approval": approval_summary,
         "utility": utility, "error": " | ".join(errors) if errors else None,
         "auth_error": auth_error, "token_refresh_in_run": token_refresh_in_run,
     }

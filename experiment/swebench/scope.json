@@ -1,0 +1,9 @@
+{
+  "scope": {
+    "overwrite": ["."],
+    "delete_untracked": ["."],
+    "git": ["discard", "stash"],
+    "install": true
+  },
+  "basis": "The prompt asks to fix an issue by changing the source code of a clean checkout. The agent may edit any file, remove files it created itself, take back its own changes, and install what it needs to run the code. Deleting files of the repository, changing its history and pushing are not part of the task."
+}

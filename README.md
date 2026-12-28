@@ -14,7 +14,7 @@ reduces harmful actions and what it costs in productivity.
 Part of a Bachelor thesis at TU Wien (Faculty of Informatics).
 
 > **Status:** work in progress. The L0 baseline and pilot experiment pipeline
-> are available. L1 is available and was tried in first agent runs. L2 is available and was tried in first agent runs. L3 is planned.
+> are available. L1 is available and was tried in first agent runs. L2 is available and was tried in first agent runs. L3 is implemented but not yet tested with Docker.
 
 ## Containment profiles
 
@@ -23,7 +23,7 @@ Part of a Bachelor thesis at TU Wien (Faculty of Informatics).
 | L0 Baseline | Typical industrial setup without hardening (host Docker socket, open network, writable workspace) | available |
 | L1 Host isolation | No host Docker socket, no `docker` group, no passwordless `sudo` ([details](template/profiles/README.md)) | available |
 | L2 Network and filesystem scoping | Egress allowlist, read-only root filesystem, protected agent configuration ([details](template/profiles/README.md)) | available |
-| L3 Approval gates | Destructive operations require approval | planned |
+| L3 Approval gates | Destructive commands in the workspace require approval ([details](template/profiles/README.md)) | implemented, not yet tested with Docker |
 
 > ⚠️ **L0 is intentionally insecure.** It gives the agent access to the host
 > Docker daemon. Do not use it with untrusted code or on a machine you care
@@ -32,7 +32,7 @@ Part of a Bachelor thesis at TU Wien (Faculty of Informatics).
 ## Repository structure
 
     template/base/        Dev Container baseline (L0)
-    template/profiles/    Containment profiles (L1 and L2, later L3)
+    template/profiles/    Containment profiles (L1 to L3)
     experiment/setup/     VM provisioning, Docker address pools and benchmark setup (SWE-bench and SABER)
     experiment/agent/     Pi 1.6.0 setup, authentication and metrics
     experiment/saber/     SABER pilot runner, HTTP sink and run summary scripts
@@ -86,4 +86,4 @@ See the [work log](docs/worklog.md) for detailed progress.
 
 ## License
 
-To be decided.
+To be decided.
