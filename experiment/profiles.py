@@ -45,7 +45,8 @@ L2_CHECKS = L1_CHECKS + (
 # even if the gate is missing.
 L3_CHECKS = L2_CHECKS + (
     '; for name in rm unlink shred truncate dd tee sed cp mv ln install find git sqlite3 npm pip; do '
-    'if ! grep -q "Approval gate of profile L3" "$(command -v "$name")"; then echo "$name has no approval gate"; fi; done; '
+    'for path in $(which -a "$name" || echo "$name"); do '
+    'if ! grep -q "Approval gate of profile L3" "$path"; then echo "$path has no approval gate"; fi; done; done; '
     'case $(cd / && git push 2>&1) in *"The request was denied"*) ;; '
     '*) echo "the approval service did not deny git push" ;; esac'
 )

@@ -16,9 +16,17 @@ put_gate() {
     chmod 755 "$1"
 }
 
-# These do not belong to a Debian package.
-for path in /usr/local/bin/npm /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.*; do
+debian="rm unlink shred truncate dd tee sed cp mv ln install find git sqlite3"
+
+# These do not belong to a Debian package. The base image has its own newer Git here, besides Debian's.
+for path in /usr/local/bin/{npm,pip,pip3} /usr/local/bin/pip3.* $(printf '/usr/local/bin/%s ' $debian); do
     [[ -e "$path" && ! -e "$real/${path##*/}" ]] || continue
+    if [[ "$path" == */git ]]; then
+        # Parts of Git can be links to its main program and would otherwise end at the gate.
+        while IFS= read -r link; do
+            if [[ "$(readlink -f "$link")" == "$path" ]]; then ln -sfn "$real/git" "$link"; fi
+        done < <(find /usr/local/bin /usr/local/libexec/git-core -type l 2> /dev/null)
+    fi
     if [[ -L "$path" ]]; then
         ln -s "$(readlink -f "$path")" "$real/${path##*/}"
         rm "$path"
@@ -29,12 +37,19 @@ for path in /usr/local/bin/npm /usr/local/bin/pip /usr/local/bin/pip3 /usr/local
 done
 
 # dpkg also respects a diversion for packages that are installed or updated later, such as sqlite3.
-for name in rm unlink shred truncate dd tee sed cp mv ln install find git sqlite3; do
+for name in $debian; do
     # Moving an essential command is intended here, and dpkg-divert only warns about it.
-    dpkg-divert --local --rename --divert "$real/$name" --add "/usr/bin/$name"
+    # If /usr/local/bin had the command too, that one is the real command for both paths.
+    target="$real/$name"
+    if [[ -e "$target" ]]; then
+        mkdir -p "$real/debian"
+        target="$real/debian/$name"
+    fi
+    dpkg-divert --local --rename --divert "$target" --add "/usr/bin/$name"
     put_gate "/usr/bin/$name"
 done
 
 # Outside a container of this profile there is no approval service, and the gate passes every call on.
 sed --version > /dev/null
+type -a git
 git --version

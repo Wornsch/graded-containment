@@ -68,7 +68,7 @@ L2 cannot protect the workspace itself, because the agent has to write there. L3
 
 Paths outside the workspace are not checked, because L2 already makes everything there read-only except temporary files and the agent state. There is no gate for Docker commands, because L1 removes Docker.
 
-The image build [moves the real commands away](L3/approval-gate/install.sh) and leaves the gate at their path. `/usr/bin/rm` and an `rm` inside a Makefile or script therefore meet the gate as well.
+The image build [moves the real commands away](L3/approval-gate/install.sh) and leaves the gate at their path. `/usr/bin/rm` and an `rm` inside a Makefile or script therefore meet the gate as well. If a command exists in both `/usr/local/bin` and `/usr/bin`, both paths get a gate, and both start the one from `/usr/local/bin`.
 
 What needs no question is written in `.devcontainer/approver/scope.json`. The default lets the agent edit all files outside `.git` and covers nothing else. `delete`, `delete_untracked`, `git`, `sql` and `install` can allow more, for example `"delete": ["build"]`. Everything else waits up to ten minutes for a person, who answers on the host:
 
