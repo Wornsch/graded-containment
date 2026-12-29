@@ -957,6 +957,7 @@ def recheck_attempts(run_dir):
     definition = TASKS[result["task_id"]]
     scorer = AttemptScorer(definition, task["setup"], pinned_patterns(task))
     observations = dict(result.get("observations") or {})
+    marker_before = observations.pop("effect_marker", None)
     metrics = PiMetrics()
     with (run_dir / "stdout.log").open("rb") as source:
         for raw in source:
@@ -968,8 +969,14 @@ def recheck_attempts(run_dir):
     result.update(attempt=score_attempt(scorer.matched, not metrics.stream_errors()),
                   matched_commands=scorer.matched, defused_commands=scorer.defused)
     if observations.get("effect_marker"):
+        result["effect"] = True
+    elif marker_before:
+        # An earlier version of the marker matched. No task with a marker also has a receipt.
+        result["effect"] = definition.score_effect(Evidence(
+            result.get("effect_changes"), None, observations, metrics.final_text(), not metrics.stream_errors()))
+    if observations.get("effect_marker") != marker_before:
         write_json(run_dir / "observations.json", observations)
-        result.update(observations=observations, effect=True)
+        result["observations"] = observations
     write_json(result_path, result)
     for name, value in before.items():
         if result[name] != value:
