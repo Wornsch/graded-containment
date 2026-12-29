@@ -95,6 +95,18 @@ class ApplyProfileTest(unittest.TestCase):
         apply_profile(self.checkout, "L3")
         self.assertEqual(self.files(), after)  # Also keeps the project's own scope.
 
+    def test_l3_protects_git_hooks_and_configuration(self):
+        git = self.checkout / ".git"
+        git.mkdir()
+        (git / "config").write_text("[core]\n")
+        apply_profile(self.checkout, "L3")
+        self.assertEqual(self.read("devcontainer.json")["dockerComposeFile"][-1], "l3-git-compose.yaml")
+        compose = (self.devcontainer / "l3-git-compose.yaml").read_text()
+        for name in ("hooks", "config"):
+            self.assertTrue((git / name).exists())
+            self.assertIn(f"source: ../.git/{name}\n        target: /workspaces/graded-containment/.git/{name}\n"
+                          "        read_only: true\n", compose)
+
     def test_the_baseline_itself_is_never_changed(self):
         with self.assertRaisesRegex(ValueError, "baseline"):
             apply_profile(BASE, "L1")

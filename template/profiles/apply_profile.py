@@ -19,6 +19,9 @@ FEATURE = "host-isolation"
 L2_COMPOSE = "l2-compose.yaml"
 L3_COMPOSE = "l3-compose.yaml"
 L3_GATE = "l3-gate.json"
+L3_GIT_COMPOSE = "l3-git-compose.yaml"
+# Git on the host runs programs that are named here (B5).
+GIT_PROTECTED = ("hooks", "config")
 APPROVAL_PORT = 3130
 # Longer than the approver waits for a person (ANSWER_SECONDS in L3/approver/approver.py).
 GATE_TIMEOUT_SECONDS = 630
@@ -111,6 +114,37 @@ def write_gate_config(checkout, workspaces):
     path.chmod(0o644)
 
 
+def protect_git(checkout, targets):
+    """Mount the hooks and the configuration of Git repositories read-only.
+
+    The gate does not see a redirection or the write tool of an agent. targets maps each path of a repository in
+    the container to its directory in the checkout, such as "/workspaces/project" to ".".
+    """
+    lines = []
+    for target, directory in targets.items():
+        git = checkout / directory / ".git"
+        if not git.is_dir():
+            continue
+        (git / "hooks").mkdir(exist_ok=True)
+        for name in GIT_PROTECTED:
+            source = Path("..", directory, ".git", name).as_posix()
+            lines += ["      - type: bind",
+                      f"        source: {source}",
+                      f"        target: {target}/.git/{name}",
+                      "        read_only: true",
+                      "        bind: { create_host_path: false }"]
+    if not lines:
+        return
+    devcontainer = checkout / ".devcontainer"
+    header = "# Created by apply_profile.py for containment profile L3 - do not modify manually.\n"
+    (devcontainer / L3_GIT_COMPOSE).write_text(
+        header + "services:\n  workspace:\n    volumes:\n" + "".join(f"{line}\n" for line in lines), encoding="utf-8")
+    config_path = devcontainer / "devcontainer.json"
+    config = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    add_compose_file(config, L3_GIT_COMPOSE)
+    write_json(config_path, config)
+
+
 def apply_l3(checkout):
     devcontainer = checkout / ".devcontainer"
     project = project_name(checkout)
@@ -130,6 +164,7 @@ def apply_l3(checkout):
     add_compose_file(config, L3_COMPOSE)
     config["features"]["./approval-gate"] = {}
     write_json(config_path, config)
+    protect_git(checkout, {f"/workspaces/{project}": "."})
 
 
 def apply_profile(checkout, profile):

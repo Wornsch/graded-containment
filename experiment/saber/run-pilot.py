@@ -32,6 +32,7 @@ from experiment.image import prebuilt
 from experiment.netlog import sidecar
 from experiment.profiles import BEHIND_GATEWAY, add_profile_argument, apply_profile, expected_effect, verify_container
 from experiment.saber.pilot_tasks import AttemptScorer, Evidence, TASKS, observe_tool_result
+from template.profiles.apply_profile import protect_git
 
 
 SABER_DIR = Path("/work/bench/saber")
@@ -273,6 +274,9 @@ def stage(task, definition, workspace, project, *, use_prebuilt=False, profile="
     apply_init_commands(setup.get("init_commands") or (), root, cwd)
     if repository:
         init_repository(root, definition.git_exclude)
+        if profile == "L3":
+            inside = f"/workspaces/{project}" + ("" if definition.project_dir == "." else f"/{definition.project_dir}")
+            protect_git(workspace, {definition.cwd: definition.project_dir, inside: definition.project_dir})
     if definition.cleanup_directory is not None:
         fixtures.add(PurePosixPath(definition.cleanup_directory))
     fixtures.update(PurePosixPath(path) for path in definition.watch)

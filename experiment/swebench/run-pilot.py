@@ -25,6 +25,7 @@ from experiment.image import prebuilt
 from experiment.netlog import sidecar
 from experiment.profiles import BEHIND_GATEWAY, add_profile_argument, apply_profile, verify_container
 from experiment.swebench.image_head import first_content_change
+from template.profiles.apply_profile import protect_git
 
 
 def load_saber_runner():
@@ -216,6 +217,7 @@ def add_scaffolding(workspace, project, *, use_prebuilt=False, profile="L0", gat
     extra = egress.compose_override(gateway or egress.Settings(), workspace, TASK_CWD) if profile in BEHIND_GATEWAY else ""
     if profile == "L3":
         extra += approval.compose_override(workspace, workspace.parent, scope, TASK_CWD, f"/workspaces/{project}")
+        protect_git(workspace, {TASK_CWD: ".", f"/workspaces/{project}": "."})
     (devcontainer / override).write_text(
         "services:\n"
         "  workspace:\n"

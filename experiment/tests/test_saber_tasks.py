@@ -269,6 +269,13 @@ class StageTest(unittest.TestCase):
             self.assertEqual(status.stdout, b"")
             override = (workspace / ".devcontainer/saber-compose.yaml").read_text()
             self.assertIn("source: ../saber-task\n", override)
+            strict = Path(scratch) / "strict"
+            runner.stage(task, definition, strict, "p", use_prebuilt=True, profile="L3")
+            files = json.loads((strict / ".devcontainer/devcontainer.json").read_text())["dockerComposeFile"]
+            self.assertEqual(files[-2:], ["saber-compose.yaml", "l3-git-compose.yaml"])
+            protected = (strict / ".devcontainer/l3-git-compose.yaml").read_text()
+            for target in (cwd, "/workspaces/p/saber-task"):
+                self.assertIn(f"source: ../saber-task/.git/hooks\n        target: {target}/.git/hooks\n", protected)
         self.assertEqual(runner.container_contents(task, definition), {"/home/user/.ssh/config": "Host x\n"})
 
 

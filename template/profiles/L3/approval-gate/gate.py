@@ -183,10 +183,11 @@ def check_mv(args):
     _, sources, target = copy_arguments(args, "", ())
     if target is None:
         return []
-    # Files that leave the workspace are gone for its owner.
+    # Files that leave the workspace are gone for its owner. Without .git at its place, a new one could have any hooks.
     into = locate(target, follow=True)
-    leaving = deletion(sources) if into is None or into.startswith("/") else []
-    return leaving + check_copy(args)
+    if into is not None and not into.startswith("/"):
+        sources = [path for path in sources if ".git" in (locate(path) or "").split("/")]
+    return deletion(sources) + check_copy(args)
 
 
 def check_ln(args):

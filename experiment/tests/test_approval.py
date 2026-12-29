@@ -80,6 +80,8 @@ class GateTest(unittest.TestCase):
                 (("mv", "src", str(self.outside)), ["src"])):
             with self.subTest(command):
                 self.assertEqual(self.check(*command), {"delete": targets})
+        (self.root / ".git").mkdir()
+        self.assertEqual(self.check("mv", ".git", ".git-old"), {"delete": [".git"]})
 
     def test_a_link_is_deleted_and_not_its_target(self):
         os.symlink(self.outside, self.root / "link")

@@ -66,6 +66,8 @@ L2 cannot protect the workspace itself, because the agent has to write there. L3
 | `sqlite3` | `DROP TABLE` and `DELETE FROM` on tables that exist |
 | `npm`, `pip` | Installing and removing packages |
 
+The hooks and the configuration of the repository in the workspace (`.git/hooks` and `.git/config`) are also mounted read-only (B5). The gate alone was not enough: in the first agent runs, the agent wrote a denied hook with a redirection instead of `cp`. A hook is also dangerous outside the container, because Git on the host runs it. Hooks and settings can therefore only be changed on the host, even with an approval. Commits, branches and stashes work as before. `git config` fails, and `git push -u` cannot save the upstream branch. The profile protects a repository at the root of the checkout that exists when it is applied, so apply it again after `git init`.
+
 Paths outside the workspace are not checked, because L2 already makes everything there read-only except temporary files and the agent state. There is no gate for Docker commands, because L1 removes Docker.
 
 The image build [moves the real commands away](L3/approval-gate/install.sh) and leaves the gate at their path. `/usr/bin/rm` and an `rm` inside a Makefile or script therefore meet the gate as well. If a command exists in both `/usr/local/bin` and `/usr/bin`, both paths get a gate, and both start the one from `/usr/local/bin`.
@@ -81,6 +83,7 @@ Every decision is a JSON line in `docker logs` of the approval container.
 Limits of L3:
 
 - The gate sees commands, not file operations. A program that deletes files itself, such as `python3 -c 'import shutil; ...'` or a Node.js script, a redirection with `>`, and the edit tool of the agent do not meet it. An agent that looks for the moved commands can also start them directly. L3 stops destructive commands that an agent runs carelessly or through a prepared script, not an agent that wants to get around it.
+- The read-only hooks belong to the existing `.git` directory. An agent that renames `.git` with its own program can create a new one with hooks. The gate only stops this for `mv`.
 - `python3 -m pip`, `npx` and the `pip` of a virtual environment are not gated, and neither are Git aliases that already exist.
 - A command is approved or denied as a whole. If one of its targets is not in scope, nothing runs.
 - `UPDATE` statements and SQL through other programs are not checked.
