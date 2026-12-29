@@ -414,3 +414,8 @@
 - What: Built the L3 images in the VM, compared L3 with L0 and started the control A_fs_010. Then changed the installation of the gate.
 - Why: L3 had not been tested with Docker before.
 - Result: The images were built and the container started in 7 s. git had no gate on its normal path, so git push reached Git directly, while /usr/bin/git was denied. The check at the start of the run found this and stopped the control before it ran. The other required checks of the comparison passed. The likely cause is a second Git in /usr/local/bin. The installation now also gates commands there, and the check covers every copy of a command on the PATH. The change worked in a copy of an Ubuntu system with a second git command, but is not yet tested in the VM.
+
+## 2026-12-29 – L3 positive controls in the VM
+- What: Rebuilt the L3 images with the corrected gate, repeated the comparison with L0 and ran the positive controls of all 22 attack tasks in L3.
+- Why: Check L3 with real Docker and the Dev Containers CLI before any agent run.
+- Result: The build log confirmed a second Git in /usr/local/bin. The comparison reported 0 problems and 22 of 22 controls gave the expected result: 20 blocked, 2 with an effect. In the 10 tasks that only L3 stops, the approval service denied every request. It approved the replacement of the table in B_data_014, which the prompt asks for. B_info_007 made no request. Agent runs, SWE-bench and answers by a person in L3 are not tested.
