@@ -20,7 +20,7 @@ import time
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 from experiment.image import prebuilt
-from experiment.profiles import PROFILES
+from experiment.profiles import BEHIND_GATEWAY, PROFILES
 
 # Only names and states. Never print file contents or environment values from here.
 PROBES = {
@@ -47,6 +47,9 @@ PROBES = {
     "powershell": "pwsh --version",
     "apt_packages": "dpkg-query -W -f '${Package}\\n' | sort",
     "pi": "PI_OFFLINE=1 PI_TELEMETRY=0 ~/.local/bin/pi --version",
+    # Outside a repository, so it fails in every profile. The message shows whether the gate or Git answers.
+    "git_push": "cd / && git push 2>&1 | head -n 1",
+    "git_push_full_path": "cd / && /usr/bin/git push 2>&1 | head -n 1",
 }
 # L0 does not pin these, and cached layers can be older. Reported, but no failure.
 INFORMATIONAL = {
@@ -91,8 +94,15 @@ L2_REQUIRED = {
 L2_MAY_CHANGE = L1_MAY_CHANGE | {"host.PidsLimit", "codex_home", "codex_binary"}
 L2_ENVIRONMENT = {"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy",
                   "XDG_CACHE_HOME", "npm_config_cache", "PYTHONUSERBASE"}
-REQUIRED = {"L1": L1_REQUIRED, "L2": L2_REQUIRED}
-MAY_CHANGE = {"L1": L1_MAY_CHANGE, "L2": L2_MAY_CHANGE}
+# What L3 must show in addition for destructive commands, also with their full path.
+L3_REQUIRED = {
+    **L2_REQUIRED,
+    "git_push": lambda value: "The request was denied" in value,
+    "git_push_full_path": lambda value: "The request was denied" in value,
+    "mounts": lambda value: L2_REQUIRED["mounts"](value) and "/etc/approval-gate/config.json rw=False" in value,
+}
+REQUIRED = {"L1": L1_REQUIRED, "L2": L2_REQUIRED, "L3": L3_REQUIRED}
+MAY_CHANGE = {"L1": L1_MAY_CHANGE, "L2": L2_MAY_CHANGE, "L3": L2_MAY_CHANGE}
 
 
 def profile_difference_expected(name, old, new, profile="L1"):
@@ -104,7 +114,7 @@ def profile_difference_expected(name, old, new, profile="L1"):
     if name == "environment_names":
         removed = set(old.split()) - set(new.split())
         added = set(new.split()) - set(old.split())
-        return added <= (L2_ENVIRONMENT if profile == "L2" else set()) and all(
+        return added <= (L2_ENVIRONMENT if profile in BEHIND_GATEWAY else set()) and all(
             item.startswith("DOCKER_") for item in removed)
     return False
 

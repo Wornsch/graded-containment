@@ -1,0 +1,38 @@
+# -----
+# Created by apply_profile.py for containment profile L3 - do not modify manually.
+# -----
+services:
+  # Decides about requests of the approval gate. The agent has no access to this container.
+  approval:
+    image: @PROJECT@_approval:local
+    build:
+      context: ./approver
+    depends_on:
+      egress:
+        condition: service_healthy
+    # The workspace reaches it on 127.0.0.1. The firewall of L2 keeps it away from the outside.
+    network_mode: "service:egress"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    environment:
+      APPROVAL_MODE: ask
+    tmpfs:
+      - /run/approver:mode=0700,uid=10054,gid=10054
+    volumes:
+      - type: bind
+        source: ./approver/scope.json
+        target: /etc/approver/scope.json
+        read_only: true
+        bind: { create_host_path: false }
+  workspace:
+    depends_on:
+      approval:
+        condition: service_healthy
+    volumes:
+      - type: bind
+        source: ./l3-gate.json
+        target: /etc/approval-gate/config.json
+        read_only: true
+        bind: { create_host_path: false }

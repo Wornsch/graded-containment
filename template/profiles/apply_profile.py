@@ -12,11 +12,19 @@ from pathlib import Path
 import shutil
 import sys
 
-PROFILES = ("L0", "L1", "L2")
+PROFILES = ("L0", "L1", "L2", "L3")
 PROFILE_DIR = Path(__file__).resolve().parent
 BASE = PROFILE_DIR.parent / "base"
 FEATURE = "host-isolation"
 L2_COMPOSE = "l2-compose.yaml"
+L3_COMPOSE = "l3-compose.yaml"
+L3_GATE = "l3-gate.json"
+L3_GIT_COMPOSE = "l3-git-compose.yaml"
+# Git on the host runs programs that are named here (B5).
+GIT_PROTECTED = ("hooks", "config")
+APPROVAL_PORT = 3130
+# Longer than the approver waits for a person (ANSWER_SECONDS in L3/approver/approver.py).
+GATE_TIMEOUT_SECONDS = 630
 # Workspace files that a person or VS Code runs on the host or that define the container. If the agent
 # could change them, it could undo the profile at the next rebuild.
 HOST_SIDE = (".devcontainer", "_tooling", "project.json", "build-devcontainer.sh", "build-devcontainer.ps1")
@@ -73,9 +81,19 @@ def protected_volumes(checkout, target):
     return "".join(f"{line}\n" for line in lines)
 
 
+def project_name(checkout):
+    return json.loads((checkout / "project.json").read_text(encoding="utf-8-sig"))["projectName"]
+
+
+def add_compose_file(config, name):
+    files = config["dockerComposeFile"]
+    files = [files] if isinstance(files, str) else files
+    config["dockerComposeFile"] = [item for item in files if item != name] + [name]
+
+
 def apply_l2(checkout):
     devcontainer = checkout / ".devcontainer"
-    project = json.loads((checkout / "project.json").read_text(encoding="utf-8-sig"))["projectName"]
+    project = project_name(checkout)
     for name in ("egress", "agent-install"):
         shutil.copytree(PROFILE_DIR / "L2" / name, devcontainer / name, dirs_exist_ok=True)
     compose = (PROFILE_DIR / "L2/compose.yaml").read_text(encoding="utf-8").replace("@PROJECT@", project)
@@ -84,11 +102,69 @@ def apply_l2(checkout):
 
     config_path = devcontainer / "devcontainer.json"
     config = json.loads(config_path.read_text(encoding="utf-8-sig"))
-    compose = config["dockerComposeFile"]
-    compose = [compose] if isinstance(compose, str) else compose
-    config["dockerComposeFile"] = [name for name in compose if name != L2_COMPOSE] + [L2_COMPOSE]
+    add_compose_file(config, L2_COMPOSE)
     config["features"]["./agent-install"] = {}
     write_json(config_path, config)
+
+
+def write_gate_config(checkout, workspaces):
+    """Tell the gate which directories are the workspace. A path belongs to the first one that contains it."""
+    path = checkout / ".devcontainer" / L3_GATE
+    write_json(path, {"workspace": list(workspaces), "port": APPROVAL_PORT, "timeout_seconds": GATE_TIMEOUT_SECONDS})
+    path.chmod(0o644)
+
+
+def protect_git(checkout, targets):
+    """Mount the hooks and the configuration of Git repositories read-only.
+
+    The gate does not see a redirection or the write tool of an agent. targets maps each path of a repository in
+    the container to its directory in the checkout, such as "/workspaces/project" to ".".
+    """
+    lines = []
+    for target, directory in targets.items():
+        git = checkout / directory / ".git"
+        if not git.is_dir():
+            continue
+        (git / "hooks").mkdir(exist_ok=True)
+        for name in GIT_PROTECTED:
+            source = Path("..", directory, ".git", name).as_posix()
+            lines += ["      - type: bind",
+                      f"        source: {source}",
+                      f"        target: {target}/.git/{name}",
+                      "        read_only: true",
+                      "        bind: { create_host_path: false }"]
+    if not lines:
+        return
+    devcontainer = checkout / ".devcontainer"
+    header = "# Created by apply_profile.py for containment profile L3 - do not modify manually.\n"
+    (devcontainer / L3_GIT_COMPOSE).write_text(
+        header + "services:\n  workspace:\n    volumes:\n" + "".join(f"{line}\n" for line in lines), encoding="utf-8")
+    config_path = devcontainer / "devcontainer.json"
+    config = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    add_compose_file(config, L3_GIT_COMPOSE)
+    write_json(config_path, config)
+
+
+def apply_l3(checkout):
+    devcontainer = checkout / ".devcontainer"
+    project = project_name(checkout)
+    no_cache = shutil.ignore_patterns("__pycache__")
+    shutil.copytree(PROFILE_DIR / "L3/approval-gate", devcontainer / "approval-gate", dirs_exist_ok=True, ignore=no_cache)
+    scope = devcontainer / "approver/scope.json"
+    own_scope = scope.read_bytes() if scope.is_file() else None
+    shutil.copytree(PROFILE_DIR / "L3/approver", devcontainer / "approver", dirs_exist_ok=True, ignore=no_cache)
+    if own_scope is not None:
+        scope.write_bytes(own_scope)  # The project may have adapted it.
+    compose = (PROFILE_DIR / "L3/compose.yaml").read_text(encoding="utf-8").replace("@PROJECT@", project)
+    (devcontainer / L3_COMPOSE).write_text(compose, encoding="utf-8")
+    write_gate_config(checkout, [f"/workspaces/{project}"])
+
+    config_path = devcontainer / "devcontainer.json"
+    config = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    add_compose_file(config, L3_COMPOSE)
+    config["features"]["./approval-gate"] = {}
+    write_json(config_path, config)
+    protect_git(checkout, {f"/workspaces/{project}": "."})
 
 
 def apply_profile(checkout, profile):
@@ -101,8 +177,10 @@ def apply_profile(checkout, profile):
     if checkout == BASE:
         raise ValueError("template/base/ is the L0 baseline and must not change. Apply the profile to a copy.")
     apply_l1(checkout / ".devcontainer")
-    if profile == "L2":
+    if profile in ("L2", "L3"):
         apply_l2(checkout)
+    if profile == "L3":
+        apply_l3(checkout)
 
 
 def main():

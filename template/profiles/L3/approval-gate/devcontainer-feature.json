@@ -1,0 +1,12 @@
+{
+  "id": "approval-gate",
+  "version": "1.0.0",
+  "name": "Approval gate (L3)",
+  "description": "Puts a gate in the place of commands that can destroy data in the workspace.",
+  "installsAfter": [
+    "ghcr.io/devcontainers/features/common-utils",
+    "ghcr.io/devcontainers/features/powershell",
+    "./host-isolation",
+    "./agent-install"
+  ]
+}

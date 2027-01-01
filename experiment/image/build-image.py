@@ -94,9 +94,9 @@ def main():
              *(["--no-cache"] if args.no_cache else []), str(context)],
             stdin=subprocess.DEVNULL, check=True,
         )
-    if profile == "L2":
-        subprocess.run(["docker", "build", "--tag", prebuilt.EGRESS_IMAGE, *(["--no-cache"] if args.no_cache else []),
-                        str(REPO / "template/profiles/L2/egress")], stdin=subprocess.DEVNULL, check=True)
+    for service_image, directory, _ in prebuilt.SERVICE_IMAGES[profile]:
+        subprocess.run(["docker", "build", "--tag", service_image, *(["--no-cache"] if args.no_cache else []),
+                        str(REPO / directory)], stdin=subprocess.DEVNULL, check=True)
     # Without a network, this also shows that neither tool needs a download at launch.
     versions = output_of(["docker", "run", "--rm", "--network", "none", "--user", "vscode",
                           "--env", "HOME=/home/vscode", "--env", "CODEX_HOME=/home/vscode/.codex",
@@ -113,9 +113,8 @@ def main():
         "codex_version": codex_version,
         "built_at_utc": datetime.now(timezone.utc).isoformat(),
     }
-    if profile == "L2":
-        manifest["egress_image_id"] = output_of(
-            ["docker", "image", "inspect", "--format", "{{.Id}}", prebuilt.EGRESS_IMAGE]).strip()
+    for service_image, _, field in prebuilt.SERVICE_IMAGES[profile]:
+        manifest[field] = output_of(["docker", "image", "inspect", "--format", "{{.Id}}", service_image]).strip()
     path = prebuilt.manifest_path(profile)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".json.tmp")

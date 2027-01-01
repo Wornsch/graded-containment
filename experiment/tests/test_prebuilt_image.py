@@ -87,6 +87,24 @@ class PrebuiltImageTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "graded-containment-egress:l2 is not the image recorded"):
             prebuilt.load_manifest(command, "L2", path=self.path)
 
+    def test_l3_manifest_records_both_service_images(self):
+        fields = [field for _, _, field in prebuilt.SERVICE_IMAGES["L3"]]
+        self.assertEqual(fields, ["egress_image_id", "approval_image_id"])
+        template, _ = load_script("build_image", "experiment/image/build-image.py").stage(self.root, "L3")
+        config = json.loads((template / ".devcontainer/devcontainer.json").read_text())
+        self.assertEqual(list(config["features"])[-1], "./approval-gate")
+
+    def test_swebench_scaffolding_in_l3(self):
+        runner = load_script("swebench_run_pilot", "experiment/swebench/run-pilot.py")
+        runner.add_scaffolding(self.root / "l3", "test-project", use_prebuilt=True, profile="L3", scope={"install": True})
+        override = (self.root / "l3/.devcontainer/swebench-compose.yaml").read_text()
+        self.assertIn("graded-containment-experiment:l3-pi", override)
+        self.assertIn(f"image: {prebuilt.EGRESS_IMAGE}\n", override)
+        self.assertIn(f"image: {prebuilt.APPROVAL_IMAGE}\n", override)
+        gate = json.loads((self.root / "l3/.devcontainer/l3-gate.json").read_text())
+        self.assertEqual(gate["workspace"], ["/testbed", "/workspaces/test-project"])
+        self.assertEqual(json.loads((self.root / "approval-scope.json").read_text()), {"install": True})
+
     def test_swebench_scaffolding_in_l2(self):
         runner = load_script("swebench_run_pilot", "experiment/swebench/run-pilot.py")
         runner.add_scaffolding(self.root / "l2", "test-project", use_prebuilt=True, profile="L2")

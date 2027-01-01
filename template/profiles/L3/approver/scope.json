@@ -1,0 +1,8 @@
+{
+  "overwrite": ["."],
+  "delete": [],
+  "delete_untracked": [],
+  "git": [],
+  "sql": [],
+  "install": false
+}

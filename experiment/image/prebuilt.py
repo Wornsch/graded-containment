@@ -27,25 +27,38 @@ L1_INPUTS = (
     "template/profiles/L1/host-isolation/devcontainer-feature.json",
     "template/profiles/L1/host-isolation/install.sh",
 )
+L2_INPUTS = L1_INPUTS + (
+    "template/profiles/L2/agent-install/devcontainer-feature.json",
+    "template/profiles/L2/agent-install/install.sh",
+    "template/profiles/L2/egress/Dockerfile",
+    "template/profiles/L2/egress/allowlist.txt",
+    "template/profiles/L2/egress/gateway.py",
+    "template/profiles/L2/egress/rules.nft",
+)
 PROFILE_INPUTS = {
     "L0": (),
     "L1": L1_INPUTS,
-    "L2": L1_INPUTS + (
-        "template/profiles/L2/agent-install/devcontainer-feature.json",
-        "template/profiles/L2/agent-install/install.sh",
-        "template/profiles/L2/egress/Dockerfile",
-        "template/profiles/L2/egress/allowlist.txt",
-        "template/profiles/L2/egress/gateway.py",
-        "template/profiles/L2/egress/rules.nft",
+    "L2": L2_INPUTS,
+    "L3": L2_INPUTS + (
+        "template/profiles/L3/approval-gate/devcontainer-feature.json",
+        "template/profiles/L3/approval-gate/gate.py",
+        "template/profiles/L3/approval-gate/install.sh",
+        "template/profiles/L3/approver/Dockerfile",
+        "template/profiles/L3/approver/approver.py",
     ),
 }
 EGRESS_IMAGE = "graded-containment-egress:l2"
+APPROVAL_IMAGE = "graded-containment-approval:l3"
+# Images of the containers next to the workspace: name, build context, and field in the manifest.
+EGRESS_SERVICE = (EGRESS_IMAGE, "template/profiles/L2/egress", "egress_image_id")
+SERVICE_IMAGES = {"L0": (), "L1": (), "L2": (EGRESS_SERVICE,),
+                  "L3": (EGRESS_SERVICE, (APPROVAL_IMAGE, "template/profiles/L3/approver", "approval_image_id"))}
 # Fail instead of letting post-create download Codex if the seed is unusable.
 POST_CREATE = (
     f'set -e; cp -a {CODEX_SEED}/. "$CODEX_HOME"/; test -x "$HOME/.local/bin/codex"; '
     "exec bash .devcontainer/post-create.sh"
 )
-# L2 has Codex in the image, outside the state directory, so there is no seed to copy.
+# From L2 on, Codex is in the image, outside the state directory, so there is no seed to copy.
 POST_CREATE_L2 = "command -v codex >/dev/null && exec bash .devcontainer/post-create.sh"
 
 
@@ -81,8 +94,7 @@ def load_manifest(command, profile="L0", *, path=None, repo=REPO):
         raise RuntimeError(f"The prebuilt {profile} image is out of date with the repository. {hint}")
     # An L0 agent holds the Docker socket and could retag the image between runs.
     recorded = {image: manifest.get("image_id")}
-    if profile == "L2":
-        recorded[EGRESS_IMAGE] = manifest.get("egress_image_id")
+    recorded.update({name: manifest.get(field) for name, _, field in SERVICE_IMAGES[profile]})
     for name, image_id in recorded.items():
         output = command(["docker", "image", "inspect", "--format", "{{.Id}}", name],
                          "Finding the prebuilt experiment image")
@@ -94,7 +106,7 @@ def load_manifest(command, profile="L0", *, path=None, repo=REPO):
 def use_prebuilt(config, profile="L0"):
     """Adapt a staged devcontainer.json. The image metadata already carries the Features."""
     config.pop("features", None)
-    config["postCreateCommand"] = ["bash", "-c", POST_CREATE_L2 if profile == "L2" else POST_CREATE]
+    config["postCreateCommand"] = ["bash", "-c", POST_CREATE_L2 if profile in ("L2", "L3") else POST_CREATE]
 
 
 def compose_lines(profile="L0", image=None):
