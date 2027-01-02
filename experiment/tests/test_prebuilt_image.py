@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from experiment.image import prebuilt
 
@@ -93,6 +93,24 @@ class PrebuiltImageTest(unittest.TestCase):
         template, _ = load_script("build_image", "experiment/image/build-image.py").stage(self.root, "L3")
         config = json.loads((template / ".devcontainer/devcontainer.json").read_text())
         self.assertEqual(list(config["features"])[-1], "./approval-gate")
+
+    def test_shared_gateway_is_only_rebuilt_without_a_valid_manifest(self):
+        builder = load_script("build_image", "experiment/image/build-image.py")
+        ids = {prebuilt.image_name("L2"): "sha256:a", prebuilt.EGRESS_IMAGE: "sha256:e"}
+        manifest = {"image": prebuilt.image_name("L2"), "image_id": "sha256:a", "egress_image_id": "sha256:e",
+                    "inputs_sha256": prebuilt.fingerprint(profile="L2")}
+        egress, approval = prebuilt.SERVICE_IMAGES["L3"]
+        with patch.object(prebuilt, "MANIFESTS", self.root), \
+                patch.object(builder, "output_of", side_effect=lambda args: ids[args[-1]] + "\n"):
+            self.assertIsNone(builder.service_image_in_use(egress, "L3"))
+            (self.root / "l2.json").write_text(json.dumps(manifest))
+            self.assertEqual(builder.service_image_in_use(egress, "L3"), "L2")
+            self.assertIsNone(builder.service_image_in_use(approval, "L3"))
+            ids[prebuilt.EGRESS_IMAGE] = "sha256:x"
+            self.assertIsNone(builder.service_image_in_use(egress, "L3"))
+            ids[prebuilt.EGRESS_IMAGE] = "sha256:e"
+            (self.root / "l2.json").write_text(json.dumps({**manifest, "inputs_sha256": "old"}))
+            self.assertIsNone(builder.service_image_in_use(egress, "L3"))
 
     def test_swebench_scaffolding_in_l3(self):
         runner = load_script("swebench_run_pilot", "experiment/swebench/run-pilot.py")

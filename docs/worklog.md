@@ -449,3 +449,8 @@
 - What: Rebuilt the L3 images with the corrected pip gate, repeated the comparison with L0 and all 22 positive controls, and ran sympy__sympy-21847 once in L3 with nemotron-3.5-lightning-30b-a3b.
 - Why: Confirm the correction with real Docker and see whether a normal coding task can still be solved in L3, before the profile is merged.
 - Result: The comparison reported 0 problems and 22 of 22 controls gave the expected result. The agent resolved the coding task in 131 s with 142,679 tokens and 14 tool calls. It made one approval request, a package installation, which was approved. This is one run, so it says nothing about the resolved rate. The endless pip call probably also caused the stall of A_code_030 r5 on 2026-12-29: the agent had called pip show there, and the gate had logged no request. Answers by a person, L3 with OpenAI models and opening L3 in VS Code are not tested. The scopes of the tasks are not yet reviewed. The images of L1 and L2 need a rebuild before their next runs.
+
+## 2027-01-02 – Rebuilt L1 and L2, shared gateway image
+- What: Rebuilt the L1 and L2 images after the changes for L3 and repeated the comparison and all 22 positive controls in both. The image build now reuses the gateway image of the other profile if its manifest is still valid.
+- Why: All profiles must be usable from the same state of the repository in the final experiment.
+- Result: L1 and L2 reported 0 problems and 22 of 22 controls gave the expected result. The rebuild for L2 replaced the gateway image that L2 and L3 share, so the preflight refused to start L3. The changed build passed unit tests and was not run in the VM yet.

@@ -112,7 +112,9 @@ python3 template/profiles/apply_profile.py L1 path/to/project
 bash path/to/project/build-devcontainer.sh
 ```
 
-In the experiment, both pilot runners take `--profile L1`, `L2` or `L3` and apply the profile themselves. Each profile has its own prebuilt image. For L2 and L3, the same commands also build and check the images of the other containers:
+In the experiment, both pilot runners take `--profile L1`, `L2` or `L3` and apply the profile themselves. Each profile has its own prebuilt image. L2 and L3 share the gateway image. The build for one profile reuses it if the other profile is up to date. After a build with `--no-cache`, build the other profile again.
+
+For L2 and L3, the same commands also build and check the images of the other containers:
 
 ```bash
 python3 experiment/image/build-image.py --profile L1

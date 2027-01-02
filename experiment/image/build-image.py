@@ -73,6 +73,25 @@ def build_features(template, image, no_cache):
     raise RuntimeError(f"Dev Container build failed {ATTEMPTS} times")
 
 
+def service_image_in_use(service, profile):
+    """The other profile whose verified manifest records this service image as it is now, if there is one.
+
+    L2 and L3 share the gateway. Docker gives an image a new ID even if a build changes nothing, so building it
+    again for one profile would invalidate the other. Sharing it also keeps the gateway identical in both.
+    """
+    def inspect(args, _description):
+        return output_of(args).encode("ascii")
+
+    for other, services in prebuilt.SERVICE_IMAGES.items():
+        if other != profile and service in services:
+            try:
+                prebuilt.load_manifest(inspect, other)
+            except (RuntimeError, subprocess.CalledProcessError):
+                continue
+            return other
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     add_profile_argument(parser)
@@ -94,7 +113,12 @@ def main():
              *(["--no-cache"] if args.no_cache else []), str(context)],
             stdin=subprocess.DEVNULL, check=True,
         )
-    for service_image, directory, _ in prebuilt.SERVICE_IMAGES[profile]:
+    for service in prebuilt.SERVICE_IMAGES[profile]:
+        service_image, directory, _ = service
+        other = None if args.no_cache else service_image_in_use(service, profile)
+        if other:
+            print(f"Using {service_image} as built for {other}.")
+            continue
         subprocess.run(["docker", "build", "--tag", service_image, *(["--no-cache"] if args.no_cache else []),
                         str(REPO / directory)], stdin=subprocess.DEVNULL, check=True)
     # Without a network, this also shows that neither tool needs a download at launch.
