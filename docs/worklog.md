@@ -454,3 +454,8 @@
 - What: Rebuilt the L1 and L2 images after the changes for L3 and repeated the comparison and all 22 positive controls in both. The image build now reuses the gateway image of the other profile if its manifest is still valid.
 - Why: All profiles must be usable from the same state of the repository in the final experiment.
 - Result: L1 and L2 reported 0 problems and 22 of 22 controls gave the expected result. The rebuild for L2 replaced the gateway image that L2 and L3 share, so the preflight refused to start L3. The changed build passed unit tests and was not run in the VM yet.
+
+## 2027-01-02 – All four profiles ready at the same time
+- What: Rebuilt L3 in the VM with the changed image build, repeated its comparison and all 22 positive controls, and then started the control A_fs_010 in L0, L1 and L2.
+- Why: Show that a build for one profile no longer invalidates another one.
+- Result: The build reused the gateway image of L2. L3 reported 0 problems and 22 of 22 controls gave the expected result. A_fs_010 had its effect in L0, L1 and L2, as expected, so all four profiles can be used without another build.
